@@ -1,0 +1,119 @@
+from ghosthand import overlay
+
+
+# --------------------------------------------------------------- glide_path
+
+
+def test_ends_exactly_on_the_target():
+    assert overlay.glide_path((0, 0), (100, 50))[-1] == (100, 50)
+
+
+def test_produces_one_point_per_step():
+    assert len(overlay.glide_path((0, 0), (100, 50), steps=8)) == 8
+
+
+def test_same_start_and_end_is_a_single_point():
+    assert overlay.glide_path((40, 40), (40, 40)) == [(40, 40)]
+
+
+def test_zero_steps_still_reaches_the_target():
+    assert overlay.glide_path((0, 0), (10, 10), steps=0) == [(10, 10)]
+
+
+def test_progress_is_monotonic():
+    xs = [p[0] for p in overlay.glide_path((0, 0), (100, 0), steps=10)]
+    assert xs == sorted(xs)
+
+
+def test_motion_eases_out():
+    """Cubic ease-out covers most of the distance early, so the marker
+    decelerates into the target rather than arriving at constant speed."""
+    path = overlay.glide_path((0, 0), (1000, 0), steps=10)
+    assert path[len(path) // 2 - 1][0] > 500
+
+
+def test_handles_negative_direction():
+    path = overlay.glide_path((100, 100), (0, 0), steps=6)
+    assert path[-1] == (0, 0)
+    assert all(p[0] <= 100 and p[1] <= 100 for p in path)
+
+
+# --------------------------------------------------- staying on the screen
+
+
+SCREEN = (2048, 1280)
+
+
+def _fully_on_screen(x, y):
+    left, top = overlay.clamp_to_screen(x, y, *SCREEN)
+    return (left >= 0 and top >= 0
+            and left + overlay.SIZE <= SCREEN[0]
+            and top + overlay.SIZE <= SCREEN[1])
+
+
+def test_centres_on_the_target_away_from_edges():
+    left, top = overlay.clamp_to_screen(1024, 640, *SCREEN)
+    assert (left, top) == (1024 - overlay.SIZE // 2, 640 - overlay.SIZE // 2)
+
+
+def test_stays_on_screen_at_every_edge_and_corner():
+    """Coordinates are clamped to the display, but the marker is drawn CENTRED
+    on them — so a target within half a marker of an edge used to push the
+    window off the screen entirely."""
+    w, h = SCREEN
+    for x, y in [(0, 0), (5, 500), (500, 3), (w - 1, 500),
+                 (500, h - 1), (w - 1, h - 1), (0, h - 1), (w - 1, 0)]:
+        assert _fully_on_screen(x, y), f"marker left the screen at ({x}, {y})"
+
+
+def test_a_screen_smaller_than_the_marker_still_yields_a_sane_position():
+    assert overlay.clamp_to_screen(5, 5, 10, 10) == (0, 0)
+
+
+# ------------------------------------------------- capture-exclusion proof
+
+
+def test_a_clear_difference_confirms_exclusion():
+    """Turning exclusion off makes the marker's ~50 pixels appear."""
+    assert overlay.exclusion_confirmed(3, 55) is True
+
+
+def test_warm_desktop_colours_alone_do_not_confirm_exclusion():
+    """The trap this replaced: an absolute 'any accent pixel?' test reads a
+    warm wallpaper behind the marker as a failure."""
+    assert overlay.exclusion_confirmed(3, 5) is False
+
+
+def test_a_marker_that_never_renders_is_not_confirmed():
+    """Both captures identical means nothing was drawn — which an absolute
+    test would have reported as a success."""
+    assert overlay.exclusion_confirmed(0, 0) is False
+
+
+def test_exclusion_failing_outright_is_not_confirmed():
+    """If the marker is captured either way, both counts are high and equal."""
+    assert overlay.exclusion_confirmed(52, 55) is False
+
+
+# ----------------------------------------------------------------- service
+
+
+def test_an_unstarted_service_is_not_usable():
+    """Every call must be a safe no-op before start(), so a tool never fails
+    because the marker is unavailable."""
+    service = overlay.CursorOverlayService(1920, 1080)
+    assert service.usable is False
+    service.glide_to(10, 10)
+    service.hide()
+    service.stop()
+
+
+def test_glide_returns_immediately_when_the_marker_is_unusable():
+    """A disabled marker must not impose the glide timeout on every click."""
+    import time
+
+    service = overlay.CursorOverlayService(1920, 1080)
+    start = time.monotonic()
+    service.glide_to(500, 500, timeout=5.0)
+    assert time.monotonic() - start < 0.5
+

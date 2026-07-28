@@ -1,0 +1,149 @@
+# GhosthandMCP
+
+An MCP server that lets Claude drive your Windows mouse, keyboard, and screen.
+
+Claude Desktop and Claude Code run the model under **your existing Claude
+subscription** and call this server's tools locally. This process never calls
+the Anthropic API, so it costs no API credits.
+
+A small marker follows Claude's clicks on your screen so you can watch it work.
+Claude cannot see that marker — it is excluded from the screenshots.
+
+> Not affiliated with or endorsed by Anthropic. "Claude" is a trademark of
+> Anthropic; it appears here only to describe what this server works with.
+
+## Requirements
+
+- Windows 10 (2004 or later) or Windows 11
+- Python 3.13
+- Claude Desktop or Claude Code, signed in
+
+## Install
+
+```powershell
+git clone https://github.com/<you>/GhosthandMCP.git
+cd GhosthandMCP
+python -m pip install -r requirements.txt
+```
+
+## Connect it
+
+### Claude Desktop
+
+Edit `%APPDATA%\Claude\claude_desktop_config.json`, using the full path to
+wherever you cloned it:
+
+```json
+{
+  "mcpServers": {
+    "ghosthand": {
+      "command": "python",
+      "args": ["-m", "ghosthand"],
+      "cwd": "C:\\path\\to\\GhosthandMCP"
+    }
+  }
+}
+```
+
+Restart Claude Desktop. The tools appear under the connectors icon.
+
+### Claude Code
+
+```powershell
+cd C:\path\to\GhosthandMCP
+claude mcp add ghosthand -- python -m ghosthand
+```
+
+The key you use here (`ghosthand`) becomes the tool prefix — `mcp__ghosthand__click`.
+
+## Use it
+
+Ask for what you want in plain language:
+
+> Open Notepad and type a shopping list for pancakes.
+
+Claude takes a screenshot, decides where to click, and works through the task.
+Your client asks you to approve each tool call the first time.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `get_screen_info` | Reports the coordinate space Claude should use |
+| `screenshot` | Captures the screen |
+| `click` | Clicks a point — left, right or middle; single, double or triple |
+| `move_mouse` | Moves the pointer without clicking |
+| `drag` | Presses, drags, releases |
+| `scroll` | Scrolls under a point |
+| `type_text` | Enters text into whatever has focus |
+| `press_key` | Presses a key or combination |
+| `wait` | Pauses, capped at 5 seconds |
+
+Shell access and file editing are deliberately **not** included. This server
+does computer control and nothing else; pair it with the filesystem MCP server
+if you want file access.
+
+## Stopping it
+
+**Your client is the safety gate.** It asks before each tool call, and denying
+one stops that action.
+
+The one thing that works mid-action: **slam the pointer into the top-left
+corner of the screen.** `pyautogui`'s failsafe raises and the action aborts.
+
+Be aware that enabling "always allow" for these tools removes the per-call
+prompt, and nothing in this server will stop a sequence once it starts.
+
+## Settings
+
+Environment variables, set in your client's MCP config:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GHOSTHAND_MAX_EDGE` | `1280` | Long edge of screenshots sent to Claude. Lower is faster and lighter on context; higher reads small text better. Capped at 2576. |
+| `GHOSTHAND_CURSOR` | `1` | Set `0` to turn off the on-screen marker. |
+
+Example:
+
+```json
+"env": { "GHOSTHAND_MAX_EDGE": "1024", "GHOSTHAND_CURSOR": "0" }
+```
+
+## How text entry works
+
+`type_text` pastes through the clipboard rather than synthesising a key event
+per character, and restores whatever you had copied afterwards.
+
+Per-character typing races the target application: a capital needs shift held
+across the keystroke, and if the app has not processed the shift keydown yet it
+records the lowercase letter. In practice that turned `Milk` into `milk` and
+dropped newlines outright. Pasting has no per-character events, so the race
+cannot occur — and it handles text that cannot be typed at all through
+synthetic keystrokes, such as accented characters, emoji and CJK.
+
+If the clipboard is locked by another process, it falls back to typing.
+
+## Known limitations
+
+- **Primary monitor only.**
+- **The marker turns itself off if it cannot be hidden from screen capture.**
+  A marker Claude could see would put a cursor in every screenshot that is not
+  really on your desktop, which is worse than no marker.
+- **These are ordinary MCP tools, not the API's purpose-built computer-use
+  tool.** Claude reads screenshots and produces coordinates either way, but
+  reliability on fiddly interfaces may differ.
+- **How far a task runs before you have to intervene is up to your client**,
+  not this server.
+
+## Development
+
+```powershell
+python -m pytest -v
+```
+
+None of the tests require a display; the on-screen marker and the live MCP
+handshake are verified manually.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).

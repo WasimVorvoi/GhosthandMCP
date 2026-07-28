@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Test and tool caches
+.pytest_cache/
+
+# Build-time scratch from the agent-driven build. Ledgers, task briefs and
+# subagent reports - useful history locally, noise in a published repo.
+.sdd/
+
+# Design specs and implementation plans from the build. Kept locally as the
+# record of why things work the way they do; they carry local paths and the
+# project's former name, so they are not published.
+docs/
+
+# The superseded GUI application that called the Anthropic API directly.
+# Kept locally because this project has no version control history; not
+# something to publish, and it still contains API-key handling.
+_archive/
