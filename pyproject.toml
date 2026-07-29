@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghosthand"
+version = "0.1.0"
+description = "An MCP server for controlling a Windows desktop - screenshot, mouse and keyboard."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Wasim Vorvoi" }]
+keywords = ["mcp", "automation", "windows", "desktop", "computer-use"]
+classifiers = [
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Desktop Environment",
+]
+dependencies = ["mcp", "mss", "pyautogui", "pillow"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+ghosthand = "ghosthand.server:main"
+
+[tool.setuptools]
+packages = ["ghosthand"]

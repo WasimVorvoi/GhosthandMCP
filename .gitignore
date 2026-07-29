@@ -23,3 +23,7 @@ docs/
 # Kept locally because this project has no version control history; not
 # something to publish, and it still contains API-key handling.
 _archive/
+
+# Editable-install metadata
+*.egg-info/
+

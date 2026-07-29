@@ -12,6 +12,8 @@ slamming the pointer into the top-left corner still raises mid-action.
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import os
 
 from mcp.server.fastmcp import FastMCP, Image
@@ -81,6 +83,34 @@ def _act(tool_input: dict, point: tuple[int, int] | None = None) -> str:
     return _executor.run(tool_input)
 
 
+def release_memory() -> None:
+    """Hand freed pages back to Windows after a heavy tool call.
+
+    A capture allocates roughly 20 MB transiently: a full-resolution BGRA grab,
+    an RGB conversion, and a downscaled copy. Python frees all of it, but frees
+    it into its own allocator rather than back to the operating system, so the
+    process keeps looking large between calls.
+
+    This process is long-lived by design - an MCP server over stdio is spawned
+    once and kept for the whole session, because exiting after each task would
+    mean re-paying Python, Tk and PIL startup on every tool call. Since it
+    stays resident, it should at least not sit on memory it is no longer using.
+
+    Trimming is safe here because it happens after the work is finished, not
+    during it: the pages being released are ones nothing is about to touch.
+    """
+    gc.collect()
+    try:
+        # -1 for min and max asks Windows to trim the working set.
+        ctypes.windll.kernel32.SetProcessWorkingSetSize(
+            ctypes.windll.kernel32.GetCurrentProcess(),
+            ctypes.c_size_t(-1),
+            ctypes.c_size_t(-1),
+        )
+    except Exception:
+        pass  # a memory optimisation must never fail a tool call
+
+
 @mcp.tool()
 def get_screen_info() -> str:
     """Report the coordinate space for every other tool in this server.
@@ -108,7 +138,10 @@ def screenshot() -> Image:
     """
     _marker.hide()  # keep the marker out of the frame even if exclusion failed
     frame = _screen.capture()
-    return Image(data=frame.png, format="png")
+    png = frame.png
+    del frame
+    release_memory()
+    return Image(data=png, format="png")
 
 
 @mcp.tool()

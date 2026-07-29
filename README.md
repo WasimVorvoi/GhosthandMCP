@@ -23,8 +23,15 @@ Claude cannot see that marker — it is excluded from the screenshots.
 ```powershell
 git clone https://github.com/<you>/GhosthandMCP.git
 cd GhosthandMCP
-python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
+
+The `-e` install matters: it puts `ghosthand` on your Python path so your MCP
+client can launch it from any directory. Without it the client starts the
+server, the import fails, and it connects while exposing **zero tools** — which
+looks like a broken server rather than a missing install.
+
+Edits to the source take effect straight away; it is not a copy.
 
 ## Connect it
 
@@ -37,9 +44,7 @@ wherever you cloned it:
 {
   "mcpServers": {
     "ghosthand": {
-      "command": "python",
-      "args": ["-m", "ghosthand"],
-      "cwd": "C:\\path\\to\\GhosthandMCP"
+      "command": "ghosthand"
     }
   }
 }
@@ -50,9 +55,12 @@ Restart Claude Desktop. The tools appear under the connectors icon.
 ### Claude Code
 
 ```powershell
-cd C:\path\to\GhosthandMCP
-claude mcp add ghosthand -- python -m ghosthand
+claude mcp add ghosthand -- ghosthand
 ```
+
+Both use the `ghosthand` console script that `pip install -e .` puts on your
+PATH, so neither needs a working directory. `python -m ghosthand` works too,
+provided the package is installed.
 
 The key you use here (`ghosthand`) becomes the tool prefix — `mcp__ghosthand__click`.
 

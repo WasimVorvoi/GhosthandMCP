@@ -1,0 +1,46 @@
+﻿==================================================
+ TERMINAL OUTPUT CAPTURE
+ Generated: 2026-07-28 16:46:10
+ Shell: PowerShell 5.1.26100.8875 on Microsoft Windows NT 10.0.26200.0
+==================================================
+
+--- COMMAND: pwd ---
+Path                                   
+----                                   
+C:\Users\wasim\Downloads\ClaudeComputer
+
+--- COMMAND: pwd (resolved provider path) ---
+C:\Users\wasim\Downloads\ClaudeComputer
+
+--- COMMAND: ls (Get-ChildItem) in StressTest root ---
+Mode   LastWriteTime        Length Name            
+----   -------------        ------ ----            
+d----- 7/28/2026 4:44:00 PM        Documents       
+d----- 7/28/2026 4:44:00 PM        Downloads       
+d----- 7/28/2026 4:44:00 PM        Images          
+d----- 7/28/2026 4:45:32 PM        Notes           
+d----- 7/28/2026 4:44:00 PM        Reports         
+d----- 7/28/2026 4:44:00 PM        Screenshots     
+d----- 7/28/2026 4:44:00 PM        Temp            
+d----- 7/28/2026 4:44:13 PM        _tools          
+-a---- 7/28/2026 4:46:10 PM 519    activity_log.txt
+
+--- COMMAND: ls -Recurse (directories only) ---
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Documents
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Downloads
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Images
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Notes
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Reports
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Screenshots
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\Temp
+C:\Users\wasim\Downloads\ClaudeComputer\StressTest\_tools
+
+--- COMMAND: whoami / hostname ---
+user=wasim  host=DESKTOP-FCMCUMM
+
+--- COMMAND: free disk space ---
+Name UsedGB FreeGB
+---- ------ ------
+C    853.95  97.69
+D    141.82  95.96
+
