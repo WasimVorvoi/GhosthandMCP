@@ -27,3 +27,7 @@ _archive/
 # Editable-install metadata
 *.egg-info/
 
+
+# Scratch from unrelated testing - not part of this project
+StressTest/
+
