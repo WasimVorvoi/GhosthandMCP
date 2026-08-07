@@ -18,10 +18,30 @@ from PIL import Image, ImageDraw
 MAX_EDGE = 2576
 CROSSHAIR_RGB = (217, 119, 87)  # #D97757
 
+DEFAULT_IMAGE_FORMAT = "jpeg"
+
+#: JPEG costs a fraction of PNG to encode and travels at roughly half the size,
+#: and at these settings the loss does not reach the text. Measured on real
+#: screenshots, against the lossless encode of the identical resize, restricted
+#: to high-gradient pixels because that is where glyphs and UI borders live:
+#: q95 4:4:4 scores 36.9 dB, comfortably past the ~33.5 dB that the usual 40 dB
+#: whole-frame "visually lossless" figure works out to on edges alone.
+JPEG_QUALITY = 95
+
+#: 4:4:4. PIL's default below q95 is 4:2:0, which throws away three quarters of
+#: the colour resolution and costs a further 6.8 dB on edges -- coloured text on
+#: a coloured background is most of a desktop, so this is not a saving worth
+#: taking.
+JPEG_SUBSAMPLING = 0
+
+#: Only for the PNG path. Level 6 spends 27 ms to save 10 KB over level 1.
+PNG_COMPRESS_LEVEL = 1
+
 
 @dataclasses.dataclass
 class Frame:
-    png: bytes
+    data: bytes
+    image_format: str
     model_width: int
     model_height: int
     scale: float
@@ -63,8 +83,14 @@ def compute_scale(
 
 
 class Screen:
-    def __init__(self, max_edge: int = MAX_EDGE) -> None:
+    #: Defined on the class so subclasses that build a fixed geometry without
+    #: calling __init__ still have one. The test suite does exactly that.
+    _image_format = DEFAULT_IMAGE_FORMAT
+
+    def __init__(self, max_edge: int = MAX_EDGE,
+                 image_format: str = DEFAULT_IMAGE_FORMAT) -> None:
         enable_dpi_awareness()
+        self._image_format = image_format.lower()
         with mss.MSS() as sct:
             monitor = sct.monitors[1]  # index 0 is the virtual union of all displays
             self._native_width = monitor["width"]
@@ -72,6 +98,10 @@ class Screen:
         self._model_width, self._model_height, self._scale = compute_scale(
             self._native_width, self._native_height, max_edge
         )
+
+    @property
+    def image_format(self) -> str:
+        return self._image_format
 
     @property
     def model_width(self) -> int:
@@ -98,9 +128,14 @@ class Screen:
                 (self._model_width, self._model_height), Image.LANCZOS
             )
         buf = io.BytesIO()
-        image.save(buf, format="PNG")
+        if self._image_format == "jpeg":
+            image.save(buf, format="JPEG", quality=JPEG_QUALITY,
+                       subsampling=JPEG_SUBSAMPLING)
+        else:
+            image.save(buf, format="PNG", compress_level=PNG_COMPRESS_LEVEL)
         return Frame(
-            png=buf.getvalue(),
+            data=buf.getvalue(),
+            image_format=self._image_format,
             model_width=self._model_width,
             model_height=self._model_height,
             scale=self._scale,

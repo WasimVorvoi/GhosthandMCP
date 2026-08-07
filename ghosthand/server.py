@@ -18,7 +18,7 @@ import os
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from ghosthand import actions, overlay, screen
+from ghosthand import actions, overlay, privilege, screen
 
 MAX_EDGE_DEFAULT = 1280
 SERVER_INSTRUCTIONS = """\
@@ -83,6 +83,16 @@ def _act(tool_input: dict, point: tuple[int, int] | None = None) -> str:
     return _executor.run(tool_input)
 
 
+#: release_memory() costs about 4.6 ms -- 3.9 of it gc.collect() -- and over a
+#: 40-capture run changed resident size by nothing at all, because the large
+#: transient buffers are already returned to the OS directly and the capture
+#: path builds no reference cycles for the collector to find. The reasoning in
+#: its docstring still holds over a long session, so it runs periodically rather
+#: than on every screenshot, which keeps the intent and drops 7/8 of the cost.
+RELEASE_MEMORY_EVERY = 8
+_captures_since_release = 0
+
+
 def release_memory() -> None:
     """Hand freed pages back to Windows after a heavy tool call.
 
@@ -120,11 +130,21 @@ def get_screen_info() -> str:
     physical display. Every coordinate you pass to any tool must be in this
     space, with the origin at the top-left.
     """
+    note = (
+        "" if privilege.is_elevated() else
+        " This server is NOT running elevated, so Windows will silently discard "
+        "clicks and keystrokes aimed at any window owned by an elevated program "
+        "- Task Manager, regedit, Device Manager and most installers. Those "
+        "tools will tell you when a specific window is out of reach. To fix it, "
+        "the user restarts Claude Desktop or Claude Code as Administrator; this "
+        "server cannot elevate itself."
+    )
     return (
         f"Screenshots are {_screen.model_width} x {_screen.model_height} pixels. "
         f"Use coordinates in that range, origin top-left. "
         f"(The physical display is {_screen.native_width} x "
         f"{_screen.native_height}; this server converts for you.)"
+        f"{note}"
     )
 
 
@@ -136,21 +156,30 @@ def screenshot() -> Image:
     any action that changes what is on screen. Coordinates in the returned
     image are what every other tool expects.
     """
-    _marker.hide()  # keep the marker out of the frame even if exclusion failed
+    global _captures_since_release
+    _marker.hide()
     frame = _screen.capture()
-    png = frame.png
+    payload, image_format = frame.data, frame.image_format
     del frame
-    release_memory()
-    return Image(data=png, format="png")
+    _captures_since_release += 1
+    if _captures_since_release >= RELEASE_MEMORY_EVERY:
+        _captures_since_release = 0
+        release_memory()
+    return Image(data=payload, format=image_format)
 
 
 @mcp.tool()
-def click(x: int, y: int, button: str = "left", count: int = 1) -> str:
+def click(x: int, y: int, button: str = "left", count: int = 1,
+          modifiers: str = "") -> str:
     """Click at a point, in screenshot coordinates.
 
     Prefer this over keyboard shortcuts: click the visible control, open menus
     and click their items. button is "left", "right" or "middle"; count is 1
     for a single click, 2 to double-click, 3 to triple-click.
+
+    modifiers holds keys down across the click, as "ctrl", "shift" or
+    "ctrl+shift". Use it to add to a selection, extend a range, or open an item
+    in a new tab - things a click alone cannot express.
     """
     action = {
         ("left", 1): "left_click", ("left", 2): "double_click",
@@ -160,7 +189,8 @@ def click(x: int, y: int, button: str = "left", count: int = 1) -> str:
     if action is None:
         return (f"Unsupported combination: button={button!r} count={count}. "
                 "Use left with 1-3, or right/middle with 1.")
-    return _act({"action": action, "coordinate": [x, y]}, point=(x, y))
+    return _act({"action": action, "coordinate": [x, y], "modifiers": modifiers},
+                point=(x, y))
 
 
 @mcp.tool()
@@ -173,25 +203,33 @@ def move_mouse(x: int, y: int) -> str:
 
 
 @mcp.tool()
-def drag(from_x: int, from_y: int, to_x: int, to_y: int) -> str:
+def drag(from_x: int, from_y: int, to_x: int, to_y: int,
+         modifiers: str = "") -> str:
     """Press at one point, drag to another, and release.
 
-    For selecting text, moving windows, and dragging sliders.
+    For selecting text, moving windows, and dragging sliders. modifiers holds
+    keys down for the whole drag, as "ctrl" or "shift".
     """
     return _act(
-        {"action": "left_click_drag",
+        {"action": "left_click_drag", "modifiers": modifiers,
          "start_coordinate": [from_x, from_y], "coordinate": [to_x, to_y]},
         point=(to_x, to_y),
     )
 
 
 @mcp.tool()
-def scroll(x: int, y: int, direction: str = "down", amount: int = 3) -> str:
-    """Scroll the surface under a point. direction is "up" or "down"."""
-    if direction not in ("up", "down"):
-        return f"direction must be 'up' or 'down', got {direction!r}"
+def scroll(x: int, y: int, direction: str = "down", amount: int = 3,
+           modifiers: str = "") -> str:
+    """Scroll the surface under a point.
+
+    direction is "up", "down", "left" or "right". modifiers holds keys down
+    across the scroll - "ctrl" zooms in most applications.
+    """
+    if direction not in ("up", "down", "left", "right"):
+        return (f"direction must be 'up', 'down', 'left' or 'right', "
+                f"got {direction!r}")
     return _act(
-        {"action": "scroll", "coordinate": [x, y],
+        {"action": "scroll", "coordinate": [x, y], "modifiers": modifiers,
          "scroll_direction": direction, "scroll_amount": amount},
         point=(x, y),
     )

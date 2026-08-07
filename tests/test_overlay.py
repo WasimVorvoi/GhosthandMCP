@@ -117,3 +117,25 @@ def test_glide_returns_immediately_when_the_marker_is_unusable():
     service.glide_to(500, 500, timeout=5.0)
     assert time.monotonic() - start < 0.5
 
+
+
+# ------------------------------------------------- animation timer alignment
+
+
+def test_frame_interval_fits_inside_one_timer_tick():
+    """Windows schedules timers on a ~15.6 ms tick and Tk rounds after() up to
+    whole ticks, so 16-31 ms all cost the same two ticks. Asking for more than
+    one tick per frame doubles the glide for nothing -- which is exactly how a
+    nominal 300 ms animation was really taking 405 ms."""
+    assert overlay.FRAME_INTERVAL_MS <= 15
+
+
+def test_default_duration_is_one_tick_per_step():
+    assert (overlay.DEFAULT_DURATION_MS
+            == overlay.DEFAULT_STEPS * overlay.FRAME_INTERVAL_MS)
+
+
+def test_the_pump_polls_faster_than_a_frame():
+    """Every command waits up to one poll before it is seen, and glide_to
+    blocks a tool call on it."""
+    assert overlay.PUMP_INTERVAL_MS < overlay.FRAME_INTERVAL_MS

@@ -73,8 +73,20 @@ def test_screen_info_matches_what_screenshot_actually_returns():
     from PIL import Image as PILImage
 
     frame = server._screen.capture()
-    image = PILImage.open(io.BytesIO(frame.png))
+    image = PILImage.open(io.BytesIO(frame.data))
     assert image.size == (server._screen.model_width, server._screen.model_height)
+
+
+def test_capture_declares_the_format_it_actually_encoded():
+    """The bytes and the MIME type the client is told about come from the same
+    Frame, so a mismatch would hand Claude an image it cannot decode."""
+    import io
+
+    from PIL import Image as PILImage
+
+    frame = server._screen.capture()
+    image = PILImage.open(io.BytesIO(frame.data))
+    assert image.format.lower() == frame.image_format
 
 
 # ---------------------------------------------------------------- clicking
@@ -83,7 +95,28 @@ def test_screen_info_matches_what_screenshot_actually_returns():
 def test_click_sends_a_left_click(rig):
     executor, _ = rig
     _fn(server.click)(100, 200)
-    assert executor.calls == [{"action": "left_click", "coordinate": [100, 200]}]
+    assert executor.calls == [
+        {"action": "left_click", "coordinate": [100, 200], "modifiers": ""}
+    ]
+
+
+def test_click_passes_modifiers_through(rig):
+    executor, _ = rig
+    _fn(server.click)(100, 200, modifiers="ctrl+shift")
+    assert executor.calls[0]["modifiers"] == "ctrl+shift"
+
+
+def test_scroll_accepts_horizontal_directions(rig):
+    executor, _ = rig
+    _fn(server.scroll)(5, 5, direction="right")
+    assert executor.calls[0]["scroll_direction"] == "right"
+
+
+def test_scroll_rejects_a_nonsense_direction(rig):
+    executor, _ = rig
+    result = _fn(server.scroll)(5, 5, direction="sideways")
+    assert "must be" in result
+    assert executor.calls == []
 
 
 def test_double_and_triple_clicks_map_to_their_own_actions(rig):

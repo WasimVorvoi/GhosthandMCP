@@ -239,3 +239,125 @@ def test_screenshot_action_is_handled_by_the_caller(executor):
     assert executor.backend.calls == []
 
 
+
+
+# ------------------------------------------------------------------ modifiers
+
+
+def _names(executor):
+    return [c[0] for c in executor.backend.calls]
+
+
+def test_ctrl_click_holds_and_releases_around_the_click(executor):
+    """Ctrl+click is a mouse action with a key held across it, which press_key
+    cannot express -- it would release before the click was issued."""
+    executor.run({"action": "left_click", "coordinate": [10, 10],
+                  "modifiers": "ctrl"})
+    assert _names(executor) == ["moveTo", "keyDown", "click", "keyUp"]
+    assert executor.backend.calls[1][1] == ("ctrl",)
+    assert executor.backend.calls[3][1] == ("ctrl",)
+
+
+def test_multiple_modifiers_release_in_reverse_order(executor):
+    executor.run({"action": "left_click", "coordinate": [10, 10],
+                  "modifiers": "ctrl+shift"})
+    downs = [c[1][0] for c in executor.backend.calls if c[0] == "keyDown"]
+    ups = [c[1][0] for c in executor.backend.calls if c[0] == "keyUp"]
+    assert downs == ["ctrl", "shift"]
+    assert ups == ["shift", "ctrl"]
+
+
+def test_modifiers_are_mapped_like_key_combos(executor):
+    """"super" and "control" are spellings the model reaches for; they must
+    reach the backend as the names pyautogui knows."""
+    executor.run({"action": "left_click", "coordinate": [10, 10],
+                  "modifiers": "control+super"})
+    downs = [c[1][0] for c in executor.backend.calls if c[0] == "keyDown"]
+    assert downs == ["ctrl", "win"]
+
+
+def test_a_failing_click_still_releases_its_modifiers(executor):
+    """A modifier left stuck down silently reinterprets everything the user
+    types afterwards, so release has to survive the action failing."""
+    def explode(**kwargs):
+        raise RuntimeError("failsafe")
+    executor.backend.click = explode
+    with pytest.raises(RuntimeError):
+        executor.run({"action": "left_click", "coordinate": [10, 10],
+                      "modifiers": "ctrl"})
+    assert [c[0] for c in executor.backend.calls if c[0] == "keyUp"] == ["keyUp"]
+
+
+def test_no_modifiers_means_no_key_events(executor):
+    executor.run({"action": "left_click", "coordinate": [10, 10]})
+    assert "keyDown" not in _names(executor)
+
+
+def test_drag_holds_modifiers_across_the_whole_drag(executor):
+    executor.run({"action": "left_click_drag", "start_coordinate": [1, 1],
+                  "coordinate": [5, 5], "modifiers": "shift"})
+    names = _names(executor)
+    assert names.index("keyDown") < names.index("dragTo") < names.index("keyUp")
+
+
+# --------------------------------------------------------------- scroll axis
+
+
+def test_horizontal_scroll_uses_hscroll(executor):
+    executor.run({"action": "scroll", "coordinate": [10, 10],
+                  "scroll_direction": "right", "scroll_amount": 2})
+    assert ("hscroll", (240,), {}) in executor.backend.calls
+
+
+def test_scrolling_left_is_negative(executor):
+    executor.run({"action": "scroll", "coordinate": [10, 10],
+                  "scroll_direction": "left", "scroll_amount": 1})
+    assert ("hscroll", (-120,), {}) in executor.backend.calls
+
+
+def test_vertical_scroll_still_uses_scroll(executor):
+    executor.run({"action": "scroll", "coordinate": [10, 10],
+                  "scroll_direction": "down", "scroll_amount": 1})
+    assert ("scroll", (-120,), {}) in executor.backend.calls
+
+
+# ------------------------------------------------------------- privilege guard
+
+
+def test_a_blocked_point_is_reported_not_clicked():
+    """Windows discards input aimed at a higher-integrity window and reports
+    success, so the executor has to refuse rather than claim it clicked."""
+    backend = FakeBackend()
+    ex = actions.Executor(FakeScreen(), backend=backend,
+                          guard=lambda x, y: "Blocked by Windows UIPI: nope")
+    result = ex.run({"action": "left_click", "coordinate": [10, 10]})
+    assert "UIPI" in result
+    assert backend.calls == []  # not even a pointer move
+
+
+def test_an_unblocked_point_clicks_normally():
+    backend = FakeBackend()
+    ex = actions.Executor(FakeScreen(), backend=backend, guard=lambda x, y: None)
+    ex.run({"action": "left_click", "coordinate": [10, 10]})
+    assert "click" in [c[0] for c in backend.calls]
+
+
+def test_a_guard_that_raises_does_not_fail_the_action():
+    """A diagnostic must never be able to break the thing it describes."""
+    backend = FakeBackend()
+    def boom(x, y):
+        raise OSError("token unreadable")
+    ex = actions.Executor(FakeScreen(), backend=backend, guard=boom)
+    ex.run({"action": "left_click", "coordinate": [10, 10]})
+    assert "click" in [c[0] for c in backend.calls]
+
+
+def test_drag_is_guarded_at_the_point_the_button_goes_down():
+    seen = []
+    def guard(x, y):
+        seen.append((x, y))
+        return None
+    ex = actions.Executor(FakeScreen(), backend=FakeBackend(), guard=guard)
+    ex.run({"action": "left_click_drag", "start_coordinate": [100, 100],
+            "coordinate": [900, 900]})
+    assert seen == [ex.screen.to_screen(100, 100)]

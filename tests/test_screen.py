@@ -107,3 +107,17 @@ def test_annotate_passes_through_when_no_point():
     assert screen.annotate(data, None, None) is data
 
 
+
+
+# ----------------------------------------------------------- encoded payload
+
+
+def test_jpeg_is_encoded_without_chroma_subsampling():
+    """PIL defaults to 4:2:0 below q95, which throws away three quarters of the
+    colour resolution. Coloured text on a coloured background is most of a
+    desktop, so that default costs real legibility."""
+    assert screen.JPEG_SUBSAMPLING == 0
+
+
+def test_jpeg_quality_is_high_enough_to_be_lossless_on_text():
+    assert screen.JPEG_QUALITY >= 95

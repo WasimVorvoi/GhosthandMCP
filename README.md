@@ -79,10 +79,10 @@ Your client asks you to approve each tool call the first time.
 |---|---|
 | `get_screen_info` | Reports the coordinate space Claude should use |
 | `screenshot` | Captures the screen |
-| `click` | Clicks a point — left, right or middle; single, double or triple |
+| `click` | Clicks a point — left, right or middle; single, double or triple; optional held modifiers |
 | `move_mouse` | Moves the pointer without clicking |
-| `drag` | Presses, drags, releases |
-| `scroll` | Scrolls under a point |
+| `drag` | Presses, drags, releases; optional held modifiers |
+| `scroll` | Scrolls under a point — up, down, left or right |
 | `type_text` | Enters text into whatever has focus |
 | `press_key` | Presses a key or combination |
 | `wait` | Pauses, capped at 5 seconds |
@@ -130,6 +130,22 @@ cannot occur — and it handles text that cannot be typed at all through
 synthetic keystrokes, such as accented characters, emoji and CJK.
 
 If the clipboard is locked by another process, it falls back to typing.
+
+## Elevated windows
+
+Windows discards synthetic input aimed at a window owned by a more privileged
+process — Task Manager, `regedit`, Device Manager, most installers. It does not
+refuse it: the click reports success and nothing happens.
+
+These tools detect that and say so instead, naming the window's privilege level
+and yours. The fix is to start Claude Desktop or Claude Code **as
+Administrator**, so this server inherits that privilege; a running process
+cannot elevate itself, and a new one could not inherit the pipe this server
+talks over.
+
+The UAC consent dialog itself is still yours to click. It draws on a separate
+secure desktop that nothing can screenshot or click, which is exactly the
+control that stops software approving its own elevation.
 
 ## Known limitations
 

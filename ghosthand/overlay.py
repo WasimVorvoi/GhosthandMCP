@@ -32,7 +32,22 @@ TRANSPARENT_KEY = "#010203"
 
 SIZE = 28
 DEFAULT_STEPS = 12
-DEFAULT_DURATION_MS = 300
+
+#: Windows schedules timers on a ~15.6 ms tick, and Tk's after() rounds up to
+#: whole ticks. Anything from 16 to 31 ms therefore costs the same two ticks as
+#: 31 ms does, so a frame interval must stay at or below one tick to be worth
+#: asking for. It also has to hold when another process raises the system timer
+#: resolution to 1 ms, which happens whenever media is playing: at 15 ms the
+#: frame lands at 15-15.6 ms either way, where 18 would swing between 18 and 31.
+FRAME_INTERVAL_MS = 15
+
+#: How often the Tk thread drains commands posted from the MCP thread.
+PUMP_INTERVAL_MS = 5
+
+#: 12 frames at one tick each. The previous 300 ms over 12 steps asked for
+#: after(25), which is two ticks -- so the glide really took ~405 ms, not 300.
+#: Same path, same easing, same frame count, roughly half the wait.
+DEFAULT_DURATION_MS = DEFAULT_STEPS * FRAME_INTERVAL_MS
 
 # Win32 constants
 _GWL_EXSTYLE = -20
@@ -330,7 +345,10 @@ class CursorOverlay:
             return
 
         path = glide_path((self._x, self._y), (x, y), steps)
-        interval = max(duration_ms // max(len(path), 1), 1)
+        # Capped at one timer tick: asking for longer than FRAME_INTERVAL_MS
+        # buys a whole extra tick per frame, which is how the previous 25 ms
+        # request turned a nominal 300 ms glide into a real 405 ms one.
+        interval = min(max(duration_ms // max(len(path), 1), 1), FRAME_INTERVAL_MS)
 
         def advance(index: int) -> None:
             if self._destroyed or index >= len(path):
@@ -451,7 +469,11 @@ class CursorOverlayService:
                 done.set()
 
         if self._root is not None:
-            self._root.after(20, self._pump)
+            # Every command waits up to one poll interval before it is even
+            # seen, and glide_to blocks a tool call on that. 5 ms of polling on
+            # an otherwise idle Tk thread costs nothing measurable and takes the
+            # average dead time from ~10 ms to ~2.5 ms.
+            self._root.after(PUMP_INTERVAL_MS, self._pump)
 
     def glide_to(self, x: int, y: int, timeout: float = 3.0) -> None:
         """Move the marker and wait for it to arrive.
@@ -510,7 +532,7 @@ def _accent_pixels_near(screen_obj, x: int, y: int) -> int:
     from PIL import Image
 
     frame = screen_obj.capture()
-    image = Image.open(io.BytesIO(frame.png)).convert("RGB")
+    image = Image.open(io.BytesIO(frame.data)).convert("RGB")
     mx, my = screen_obj.to_model(x, y)
     box = (
         max(mx - SIZE, 0), max(my - SIZE, 0),
