@@ -59,6 +59,12 @@ clickable path, or when two attempts at a target have already failed.
 After launching an application call wait before looking again, rather than \
 reading a loading spinner. If an action does not do what you expected, look \
 again and reassess instead of repeating it.
+
+Call finish when the user's task is done. A badge stays on their screen for \
+the whole run so they can see Ghosthand is still working, and you are the only \
+one who knows when that stops being true - this server cannot tell your \
+thinking apart from your having stopped. Leaving it uncalled strands a badge \
+on their desktop long after the work ended.
 """
 
 mcp = FastMCP("ghosthand", instructions=SERVER_INSTRUCTIONS)
@@ -495,6 +501,24 @@ def wait(seconds: float = 1.0, capture: bool = True,
     if not ok:
         return message
     return _respond(message, capture, region=box)
+
+
+@mcp.tool()
+def finish() -> str:
+    """Call this when you have finished what the user asked for.
+
+    A badge sits on the user's screen for as long as Ghosthand is working, so
+    they can tell a run that is still going from one that is over. This server
+    is never told a task has ended - the pause where you decide the next click
+    looks exactly like the pause after your last one - so you are the only
+    thing that knows. Calling this clears the badge and the marker at once.
+
+    Call it once, at the end. If you act again afterwards the badge simply
+    comes back, so calling it early costs nothing and forgetting it leaves the
+    user watching a badge for a task that finished minutes ago.
+    """
+    _marker.idle()
+    return "Cleared the on-screen badge and marker."
 
 
 @mcp.tool()

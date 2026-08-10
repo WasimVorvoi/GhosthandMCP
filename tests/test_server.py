@@ -589,3 +589,35 @@ def test_every_step_of_a_sequence_updates_the_badge(rig):
     ], capture=False)
     acting = [s for s in marker.states if s[0] == "acting"]
     assert len(acting) == 2
+
+
+# --------------------------------------------------------------- finishing
+
+
+def test_finish_clears_both_cues(rig):
+    """The only signal that is knowledge rather than inference from silence."""
+    _, marker = rig
+    marker.states.clear()
+    _fn(server.finish)()
+    assert ("hidden", "") in marker.states
+
+
+def test_finish_reports_what_it_did(rig):
+    assert "badge" in _fn(server.finish)().lower()
+
+
+def test_acting_after_finishing_brings_the_badge_back(rig):
+    """Calling finish early must cost nothing, or the model will hesitate to
+    call it at all and the badge will be stranded instead."""
+    _, marker = rig
+    _fn(server.finish)()
+    marker.states.clear()
+    _fn(server.click)(5, 5, capture=False)
+    assert marker.states[0][0] == "acting"
+
+
+def test_instructions_tell_the_model_to_finish():
+    """Nothing else can tell this server the task ended, so the instruction is
+    the whole mechanism."""
+    text = server.SERVER_INSTRUCTIONS.lower()
+    assert "call finish" in text

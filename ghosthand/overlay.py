@@ -38,17 +38,26 @@ BADGE_TEXT_DIM = "#9AA0A6"
 BADGE_W, BADGE_H = 300, 38
 BADGE_MARGIN = 16
 
-#: How long after the last action the badge waits before deciding the run is
-#: over and hiding itself.
+#: How long the marker may sit before it is retired.
 #:
-#: This number exists because the server cannot answer the question the user
-#: actually has. It sees individual tool calls; it never sees "the task is
-#: finished", because between two calls Claude thinking about the next click and
-#: Claude having stopped look identical from here. So "finished" is inferred
-#: from silence, and the threshold has to clear the gap between consecutive
-#: calls -- measured at ~5.7s on the Control Panel run -- without making the
-#: user sit and wonder. Eight seconds clears a normal gap and still feels prompt.
-STATUS_IDLE_SECONDS = 8.0
+#: The marker points at one click. Seconds after that click it is describing
+#: something that already happened, so it goes early and often -- a stale ring
+#: on the desktop reads as "still working" when nothing is.
+MARKER_IDLE_SECONDS = 8.0
+
+#: Fallback for the badge only, and deliberately long.
+#:
+#: The badge answers "is Ghosthand still on this task?", and the honest answer
+#: spans the whole run, including the stretches where Claude is reading, running
+#: something else, or thinking for a minute. Retiring it on the same short clock
+#: as the marker made it blink out mid-task, which is worse than useless: the
+#: user reads "gone" as "finished".
+#:
+#: This process is never told a task ended, so the reliable signal is the client
+#: calling finish(). Three minutes is the backstop for when that does not
+#: happen -- long enough to cover any realistic gap between calls, short enough
+#: that a forgotten badge does not sit there all afternoon.
+STATUS_IDLE_SECONDS = 180.0
 
 #: Pulse animation frame interval, capped at one Windows timer tick for the same
 #: reason the glide is -- see FRAME_INTERVAL_MS.
@@ -721,35 +730,61 @@ class CursorOverlayService:
             elif command == "status" and self._badge is not None:
                 self._badge.set_state(args[0], args[1])
             elif command == "stop":
+                # Every reference to a Tk object has to be dropped here, on the
+                # thread that owns the interpreter. destroy() alone is not
+                # enough: the Python wrappers survive it, and whichever thread
+                # later collects them runs Tkinter teardown there. Held on the
+                # service, they outlive the Tk thread and are collected on the
+                # main one at process exit, which aborts with
+                # "Tcl_AsyncDelete: async handler deleted by the wrong thread"
+                # -- and an abort replaces the exit code, so a harness that
+                # passed every check still reports failure.
+                self._usable = False
                 if self._overlay is not None:
                     self._overlay.destroy_overlay()
+                    self._overlay = None
                 if self._badge is not None:
                     self._badge.destroy_overlay()
-                if self._root is not None:
+                    self._badge = None
+                root, self._root = self._root, None
+                if root is not None:
                     # destroy() as well as quit(): quit() only ends mainloop and
                     # leaves the interpreter alive, which surfaces later as a
                     # Tcl_AsyncDelete abort during interpreter teardown.
-                    self._root.quit()
+                    root.quit()
                     try:
-                        self._root.destroy()
+                        root.destroy()
                     except Exception:
                         pass
+                if done is not None:
+                    done.set()
+                # Nothing below this may run: the widgets are gone and the
+                # interpreter with them, so both the idle watchdog and the
+                # reschedule would be operating on a destroyed root. Clearing
+                # _root first is what stops the next after() from being asked
+                # for at all -- asking is itself the TclError that used to
+                # surface as the Tcl_AsyncDelete abort.
+                return
             if done is not None:
                 done.set()
 
-        # "Finished" is inferred from silence, because nothing tells this
-        # process a task ended. See STATUS_IDLE_SECONDS.
+        # The two cues answer different questions and so keep different clocks.
         #
-        # The marker retires here too. It is otherwise only ever hidden by a
-        # capture, so a run whose last action did not take one -- or that ended
-        # on a refusal -- left an orange ring sitting on the desktop pointing at
-        # a click that finished long ago. Both cues going out together is what
-        # makes "nothing on screen" mean "nothing is happening".
-        if run_looks_over(self._last_status, time.monotonic()):
-            if self._badge is not None and self._badge.state != "hidden":
-                self._badge.hide()
-            if self._overlay is not None and self._overlay.visible:
-                self._overlay.hide()
+        # The marker points at one click and is stale seconds later, so it goes
+        # early. It is otherwise only ever hidden by a capture, which left an
+        # orange ring on the desktop after any run that ended without one.
+        #
+        # The badge answers "still on this task?", which stays true across the
+        # long gaps where Claude is thinking or busy elsewhere. Retiring it on
+        # the marker's clock made it blink out mid-task, and a missing badge
+        # reads as "finished".
+        now = time.monotonic()
+        if (self._overlay is not None and self._overlay.visible
+                and run_looks_over(self._last_status, now, MARKER_IDLE_SECONDS)):
+            self._overlay.hide()
+        if (self._badge is not None and self._badge.state != "hidden"
+                and run_looks_over(self._last_status, now, STATUS_IDLE_SECONDS)):
+            self._badge.hide()
 
         if self._root is not None:
             # Every command waits up to one poll interval before it is even
@@ -797,11 +832,15 @@ class CursorOverlayService:
         self._status("thinking", label or "thinking...")
 
     def idle(self) -> None:
-        """Hide the badge immediately rather than waiting out the timeout."""
-        if self._badge is None:
-            return
+        """Clear both cues now: the task is over and we were told so.
+
+        This is the only signal that is actually knowledge rather than
+        inference. Everything else in this file is guessing from silence.
+        """
         self._last_status = 0.0
-        self._commands.put(("status", ("hidden", ""), None))
+        if self._badge is not None:
+            self._commands.put(("status", ("hidden", ""), None))
+        self._commands.put(("hide", (), None))
 
     def stop(self) -> None:
         if self._thread is not None:

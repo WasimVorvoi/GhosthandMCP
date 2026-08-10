@@ -86,6 +86,7 @@ Your client asks you to approve each tool call the first time.
 | `type_text` | Enters text into whatever has focus |
 | `press_key` | Presses a key or combination |
 | `wait` | Pauses, capped at 5 seconds |
+| `finish` | Clears the on-screen badge when the task is done |
 | `run_sequence` | Runs up to 12 predictable actions in one call |
 
 **Every action returns the screen it produced.** Claude does not need to follow a click
@@ -114,23 +115,29 @@ if you want file access.
 
 ## Knowing when it is working
 
-A small badge appears in the **top-right** of your screen while Ghosthand is
-active, so you are never left wondering whether it is mid-task or finished:
+A small badge appears in the **top-right** of your screen on Ghosthand's first
+action and stays there for the whole task, so you are never left wondering
+whether it is still working or finished:
 
 - **Bright dot, naming the action** — an action is executing right now
   (`clicking (480, 300)`, `typing "shopping list"`)
 - **Dim dot, "thinking…"** — nothing is executing; Claude is deciding what to
-  do next
-- **Gone** — nothing has happened for 8 seconds, so the run is over
+  do next, reading something, or running something else
+- **Gone** — the task is over
 
-That last one is a judgement, not a fact. This server only sees individual tool
-calls; it is never told a task has ended, and the pause while Claude decides
-the next click looks exactly like the pause after the last one. So "finished"
-is inferred from silence. Eight seconds comfortably clears a normal gap between
-actions.
+The badge deliberately survives long pauses. This server is never told a task
+has ended — the pause where Claude decides the next click looks exactly like
+the pause after the last one — so it clears when Claude calls the `finish`
+tool, with a three-minute backstop if that never comes. An earlier version
+retired it after eight seconds of quiet and it blinked out mid-task, which is
+worse than useless: a missing badge reads as "finished".
 
-Claude cannot see the badge — it is excluded from screenshots, like the cursor
-marker.
+The cursor marker is separate and goes sooner, after eight seconds. It points
+at one click and is stale almost immediately, so leaving it up would have the
+same problem in reverse — an orange ring on your desktop aiming at something
+that happened a minute ago.
+
+Claude cannot see either of them — both are excluded from screenshots.
 
 ## Stopping it
 

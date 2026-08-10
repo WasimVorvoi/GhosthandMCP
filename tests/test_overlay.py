@@ -165,11 +165,28 @@ def test_badge_origin_stays_on_screen_when_the_display_is_tiny():
     assert top >= 0
 
 
-def test_the_idle_timeout_clears_a_normal_gap_between_calls():
-    """'Finished' is inferred from silence, so the threshold has to be longer
-    than the pause between two consecutive tool calls - measured at ~5.7s -
-    or the badge would blink out in the middle of every run."""
-    assert overlay.STATUS_IDLE_SECONDS > 5.7
+def test_the_badge_outlives_a_long_pause_but_the_marker_does_not():
+    """The two cues answer different questions and keep different clocks.
+
+    The marker points at one click and is stale seconds later. The badge says
+    "still on this task", which stays true across the long gaps where Claude is
+    thinking or busy elsewhere - retiring it on the marker's clock made it
+    blink out mid-task, and a missing badge reads as "finished"."""
+    assert overlay.MARKER_IDLE_SECONDS > 5.7, "must clear a normal call gap"
+    assert overlay.STATUS_IDLE_SECONDS > overlay.MARKER_IDLE_SECONDS * 10
+
+
+def test_the_badge_fallback_is_long_enough_to_span_real_thinking():
+    """A minute of reasoning, or a long unrelated tool call, must not retire
+    the badge; only finish() or a genuinely abandoned run should."""
+    assert overlay.STATUS_IDLE_SECONDS >= 120.0
+
+
+def test_the_marker_retires_before_the_badge_at_the_same_stamp():
+    now = 10_000.0
+    stamp = now - 30.0
+    assert overlay.run_looks_over(stamp, now, overlay.MARKER_IDLE_SECONDS)
+    assert not overlay.run_looks_over(stamp, now, overlay.STATUS_IDLE_SECONDS)
 
 
 def test_the_badge_pulse_respects_the_windows_timer_tick():

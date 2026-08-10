@@ -106,20 +106,35 @@ desktop colours and false negatives from a marker that never rendered. If exclus
 cannot be proven, the service degrades to doing nothing.
 
 **The status badge exists because the server cannot answer "are you done?".**
-`StatusBadge` (top-right, capture-excluded like the marker) reports three states:
-`acting` while a tool call runs, `thinking` between calls, hidden after
-`STATUS_IDLE_SECONDS`. That third state is an *inference*, not knowledge — this
-process only ever sees individual tool calls, and the pause where Claude decides
-the next click is indistinguishable from the pause after the last one. The
-timeout is 8 s because it has to clear the ~5.7 s gap between consecutive calls
-without leaving the user staring at a badge that has nothing left to say. The
-badge rides on the marker's exclusion verdict rather than being verified
-separately: same API, same process, and an unexcluded badge would caption
-Claude's own actions into every screenshot Claude then reads.
+`StatusBadge` (top-right, capture-excluded like the marker) reports `acting`
+while a tool call runs and `thinking` between calls. It rides on the marker's
+exclusion verdict rather than being verified separately: same API, same
+process, and an unexcluded badge would caption Claude's own actions into every
+screenshot Claude then reads.
+
+**The two cues keep different clocks, and that is the whole design.** The
+marker points at one click and is stale seconds later, so `MARKER_IDLE_SECONDS`
+retires it at 8 s. The badge answers "still on this task?", which stays true
+across the long gaps where Claude is thinking or busy elsewhere — retiring it
+on the marker's clock made it blink out mid-task, and a *missing* badge reads
+as "finished". So `STATUS_IDLE_SECONDS` is 180 s and is only a backstop: the
+real signal is the `finish` tool, which `SERVER_INSTRUCTIONS` tells Claude to
+call when the task is done. That call is the one piece of knowledge in this
+file; everything else here is inferred from silence.
 
 `server._status()` is a context manager that drops back to `thinking` in a
-`finally`, which is what makes the badge go quiet on its own when a run ends —
-including when an action raises.
+`finally`, so the badge never sits claiming to be mid-click after a failure.
+
+**Tk objects must be released on the thread that owns the interpreter.**
+`destroy()` is not enough — the Python wrappers survive it, and whichever
+thread later collects them runs Tkinter teardown *there*. Held on the service,
+`_overlay` and `_badge` outlive the Tk thread and are collected on the main one
+at exit, aborting the process with `Tcl_AsyncDelete: async handler deleted by
+the wrong thread`. The stop handler therefore drops every reference itself and
+returns immediately: anything after it would touch a destroyed root, and asking
+for the next `after()` is itself the TclError that surfaced as that abort. An
+abort also replaces the exit code, so a stress run that passed every check
+still reported failure.
 
 **Caption placement is measured, not hardcoded.** The badge's caption sits at
 `bbox(title)[2] + 10`, because the rendered width of "GHOSTHAND" depends on the
