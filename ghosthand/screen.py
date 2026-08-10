@@ -47,6 +47,21 @@ class Frame:
     scale: float
     native_width: int
     native_height: int
+    #: Model-space top-left of what this frame actually shows. Non-zero only
+    #: for a region capture, where the image no longer starts at the screen
+    #: origin and every coordinate read off it is short by this much.
+    origin_x: int = 0
+    origin_y: int = 0
+
+    @property
+    def is_region(self) -> bool:
+        return (self.origin_x, self.origin_y) != (0, 0) or (
+            self.model_width,
+            self.model_height,
+        ) != (
+            round(self.native_width / self.scale),
+            round(self.native_height / self.scale),
+        )
 
 
 def enable_dpi_awareness() -> None:
@@ -82,10 +97,29 @@ def compute_scale(
     return round(native_w * ratio), round(native_h * ratio), long_edge / limit
 
 
+def clamp_region(
+    x: int, y: int, w: int, h: int, model_w: int, model_h: int
+) -> tuple[int, int, int, int]:
+    """Trim a model-space region to the screen, keeping at least one pixel.
+
+    Pure, so the arithmetic that decides what a region capture actually shows
+    is testable without a display. A region that misses the screen entirely
+    collapses to a 1x1 at the nearest edge rather than raising: a cropped view
+    is a speed optimisation, and it must never be the thing that fails a click.
+    """
+    x = max(0, min(int(x), model_w - 1))
+    y = max(0, min(int(y), model_h - 1))
+    w = max(1, min(int(w), model_w - x))
+    h = max(1, min(int(h), model_h - y))
+    return x, y, w, h
+
+
 class Screen:
     #: Defined on the class so subclasses that build a fixed geometry without
     #: calling __init__ still have one. The test suite does exactly that.
     _image_format = DEFAULT_IMAGE_FORMAT
+    _native_left = 0
+    _native_top = 0
 
     def __init__(self, max_edge: int = MAX_EDGE,
                  image_format: str = DEFAULT_IMAGE_FORMAT) -> None:
@@ -95,6 +129,11 @@ class Screen:
             monitor = sct.monitors[1]  # index 0 is the virtual union of all displays
             self._native_width = monitor["width"]
             self._native_height = monitor["height"]
+            # The primary monitor is not guaranteed to start at (0, 0) once a
+            # second display sits to its left, and a region grab is expressed
+            # in virtual-desktop coordinates.
+            self._native_left = monitor["left"]
+            self._native_top = monitor["top"]
         self._model_width, self._model_height, self._scale = compute_scale(
             self._native_width, self._native_height, max_edge
         )
@@ -119,14 +158,40 @@ class Screen:
     def native_height(self) -> int:
         return self._native_height
 
-    def capture(self) -> Frame:
-        with mss.MSS() as sct:
-            shot = sct.grab(sct.monitors[1])
-        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-        if self._scale != 1.0:
-            image = image.resize(
-                (self._model_width, self._model_height), Image.LANCZOS
+    def capture(self, region: tuple[int, int, int, int] | None = None) -> Frame:
+        """Grab the screen, or just a region of it, in model coordinates.
+
+        A region is grabbed at its native rectangle rather than cropped out of
+        a full-screen capture, so it is genuinely cheaper: less to copy, less
+        to resize, and far less to encode. The saving is in tokens as much as
+        milliseconds, which is the point -- a quarter-screen crop is roughly a
+        quarter of the image tokens the model has to read before it can think.
+        """
+        if region is None:
+            out_w, out_h = self._model_width, self._model_height
+            origin_x = origin_y = 0
+            box = {
+                "left": self._native_left,
+                "top": self._native_top,
+                "width": self._native_width,
+                "height": self._native_height,
+            }
+        else:
+            origin_x, origin_y, out_w, out_h = clamp_region(
+                *region, self._model_width, self._model_height
             )
+            box = {
+                "left": self._native_left + round(origin_x * self._scale),
+                "top": self._native_top + round(origin_y * self._scale),
+                "width": max(1, round(out_w * self._scale)),
+                "height": max(1, round(out_h * self._scale)),
+            }
+
+        with mss.MSS() as sct:
+            shot = sct.grab(box)
+        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        if image.size != (out_w, out_h):
+            image = image.resize((out_w, out_h), Image.LANCZOS)
         buf = io.BytesIO()
         if self._image_format == "jpeg":
             image.save(buf, format="JPEG", quality=JPEG_QUALITY,
@@ -136,11 +201,13 @@ class Screen:
         return Frame(
             data=buf.getvalue(),
             image_format=self._image_format,
-            model_width=self._model_width,
-            model_height=self._model_height,
+            model_width=out_w,
+            model_height=out_h,
             scale=self._scale,
             native_width=self._native_width,
             native_height=self._native_height,
+            origin_x=origin_x,
+            origin_y=origin_y,
         )
 
     def to_screen(self, x: int, y: int) -> tuple[int, int]:

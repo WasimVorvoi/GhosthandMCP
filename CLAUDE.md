@@ -4,14 +4,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Ghosthand is an **MCP server** (stdio transport) exposing nine Windows desktop-control
+Ghosthand is an **MCP server** (stdio transport) exposing ten Windows desktop-control
 tools: screenshot, mouse, keyboard. Published as `GhosthandMCP`.
 
 The single most important structural fact: **this process never calls a model.** The MCP
 client (Claude Desktop / Claude Code) runs inference under the user's own subscription
 and calls these tools locally, so there is no API spend. There is also **no agent loop
-and no safety layer here** — each tool call is one discrete action the client has already
-approved. Only `pyautogui.FAILSAFE` (top-left corner slam) aborts mid-action.
+and no safety layer here** — the client is the only gate. Only `pyautogui.FAILSAFE`
+(top-left corner slam) aborts mid-action.
+
+**`run_sequence` is the one deliberate exception to "one call, one action."** It runs up
+to `MAX_SEQUENCE_STEPS` (12) actions under a single client approval, which is a real
+weakening of the safety story and was accepted knowingly: the round trip to the model,
+not the click, is what makes a task slow, so batching predictable steps is the only way
+to cut wall-clock time without touching inference. The exposure is bounded three ways —
+the step cap, an immediate stop at the first step that does not happen, and the client
+still seeing every step in the call before approving it. Do not raise the cap to buy
+speed; past a dozen steps the model is guessing at an interface it has not looked at.
 
 Do not add a confirmation layer, risk classifier, or abort hotkey. Relying entirely on
 the client is a deliberate decision, not an oversight.
@@ -54,6 +63,28 @@ coordinates Claude returns are *not* physical pixels. `Screen.to_screen` and
 `Screen.to_model` in `screen.py` are the only places scale arithmetic is allowed to
 happen. `actions.py` converts on the way in; `server.py` converts again for the overlay.
 Duplicating that maths anywhere else is how clicks start landing in the wrong place.
+
+**A region capture moves the origin, and the offset is the whole safety story.**
+`Screen.capture(region=...)` returns a crop whose top-left is no longer the screen's,
+so every coordinate read off that image is short by `Frame.origin_x/origin_y`. The
+model is told the offset in the same text block as the image, because it has no other
+way to know. `clamp_region` is pure and never raises: a crop is a speed optimisation,
+and it must never become the reason a click fails, so a nonsense region collapses to a
+pixel at the nearest edge rather than throwing.
+
+**Actions return the screen they produced, and that is where the speed came from.**
+Measured on the Control Panel demo: ~5.7 s per MCP call, of which this server's own
+work is ~80 ms to capture and ~250 ms to click — about 3%. Nothing that makes the
+server faster can matter; only calling the model fewer times can. Fusing the frame into
+each action removed one full round trip per step (28 calls to 14 on that demo), which is
+why `SERVER_INSTRUCTIONS` now tells Claude in as many words *not* to call `screenshot`
+after an action. That sentence is load-bearing: without it the model asks for the
+picture it was just handed and the saving evaporates.
+
+**An unchanged screen is reported, not resent.** `_last_capture` holds `(region, digest)`
+and suppresses a byte-identical repeat. It is keyed by region on purpose — a crop and a
+full frame hash differently while showing the same desktop, and comparing across the two
+would claim "unchanged" for a picture the model has never actually seen.
 
 **DPI awareness must run before anything measures the screen.** Without
 `enable_dpi_awareness()`, Windows reports scaled logical pixels (e.g. 1638×1024) while

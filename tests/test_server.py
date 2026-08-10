@@ -283,3 +283,228 @@ def test_instructions_prefer_clicking_over_shortcuts():
     assert "click the visible control" in text
     assert "fallback" in text
 
+
+
+# --------------------------------------------------- fused action + capture
+
+
+def _blocks(result):
+    """Tool results are now content lists; normalise for assertions."""
+    return result if isinstance(result, list) else [result]
+
+
+def _text_of(result):
+    return "\n".join(b for b in _blocks(result) if isinstance(b, str))
+
+
+def _images_in(result):
+    from mcp.server.fastmcp import Image as MCPImage
+
+    return [b for b in _blocks(result) if isinstance(b, MCPImage)]
+
+
+def test_a_click_returns_the_resulting_screen_with_it(rig):
+    """The whole speed argument: acting and looking used to be two calls and
+    two rounds of inference, and is now one."""
+    server._last_capture = None
+    result = _fn(server.click)(10, 20)
+    assert _images_in(result), "click must carry an image"
+    # The executor's own report and the picture arrive together in one result.
+    assert "ok" in _text_of(result)
+    assert "Screen" in _text_of(result)
+
+
+def test_capture_false_returns_text_only(rig):
+    result = _fn(server.click)(10, 20, capture=False)
+    assert isinstance(result, str)
+    assert _images_in(result) == []
+
+
+def test_every_action_tool_can_carry_a_screen(rig):
+    for call in (
+        lambda: _fn(server.click)(5, 5),
+        lambda: _fn(server.move_mouse)(5, 5),
+        lambda: _fn(server.drag)(1, 2, 3, 4),
+        lambda: _fn(server.scroll)(5, 5),
+        lambda: _fn(server.type_text)("hi"),
+        lambda: _fn(server.press_key)("ctrl+s"),
+        lambda: _fn(server.wait)(0.01),
+    ):
+        server._last_capture = None  # defeat unchanged-suppression
+        assert _images_in(call()), f"{call} returned no image"
+
+
+def test_a_refused_action_costs_no_image(rig):
+    """Nothing happened, so there is nothing new to look at, and an image
+    would be pure waste."""
+    result = _fn(server.click)(1, 1, button="right", count=3)
+    assert isinstance(result, str)
+    assert "Unsupported" in result
+
+
+def test_an_invalid_region_refuses_before_acting(rig):
+    executor, _ = rig
+    result = _fn(server.click)(1, 1, region=[1, 2, 3])
+    assert "region needs four numbers" in result
+    assert executor.calls == [], "the click must not have happened"
+
+
+# ------------------------------------------------------- unchanged screens
+
+
+class FixedScreen:
+    """A screen whose capture never changes.
+
+    The real desktop is never byte-identical twice - the taskbar clock alone
+    guarantees it - so suppression can only be tested against a frame that is
+    genuinely stable.
+    """
+
+    model_width = model_height = 100
+    native_width = native_height = 100
+
+    def __init__(self):
+        self.captures = 0
+
+    def capture(self, region=None):
+        self.captures += 1
+        w, h = (region[2], region[3]) if region else (100, 100)
+        ox, oy = (region[0], region[1]) if region else (0, 0)
+        return screen.Frame(
+            data=b"identical-every-time", image_format="jpeg",
+            model_width=w, model_height=h, scale=1.0,
+            native_width=100, native_height=100, origin_x=ox, origin_y=oy,
+        )
+
+    def to_screen(self, x, y):
+        return x, y
+
+
+def test_an_identical_screen_is_not_sent_twice(monkeypatch, rig):
+    monkeypatch.setattr(server, "_screen", FixedScreen())
+    server._last_capture = None
+    first = _fn(server.screenshot)()
+    second = _fn(server.screenshot)()
+    assert _images_in(first), "the first look must include the image"
+    assert _images_in(second) == [], "an identical frame must not be resent"
+    assert "identical" in _text_of(second)
+
+
+def test_force_resends_an_identical_screen(monkeypatch, rig):
+    monkeypatch.setattr(server, "_screen", FixedScreen())
+    server._last_capture = None
+    _fn(server.screenshot)()
+    assert _images_in(_fn(server.screenshot)(force=True))
+
+
+def test_suppression_does_not_confuse_a_region_with_the_whole_screen(
+    monkeypatch, rig
+):
+    """A crop and a full frame hash differently while showing the same
+    desktop; comparing across them would claim 'unchanged' for a picture the
+    model has never actually seen."""
+    monkeypatch.setattr(server, "_screen", FixedScreen())
+    server._last_capture = None
+    _fn(server.screenshot)()
+    assert _images_in(_fn(server.screenshot)(region=[0, 0, 50, 50]))
+
+
+def test_a_region_capture_states_its_offset(rig):
+    server._last_capture = None
+    text = _text_of(_fn(server.screenshot)(region=[10, 20, 100, 80]))
+    assert "10, 20" in text
+    assert "offset" in text.lower()
+
+
+# ------------------------------------------------------------ run_sequence
+
+
+def test_a_sequence_runs_every_step_in_order(rig):
+    executor, _ = rig
+    _fn(server.run_sequence)([
+        {"action": "click", "x": 1, "y": 2},
+        {"action": "type_text", "text": "hello"},
+        {"action": "press_key", "combo": "Return"},
+    ], capture=False)
+    assert [c["action"] for c in executor.calls] == ["left_click", "type", "key"]
+
+
+def test_a_sequence_is_one_call_for_many_actions(rig):
+    executor, _ = rig
+    result = _fn(server.run_sequence)([
+        {"action": "click", "x": 1, "y": 1},
+        {"action": "click", "x": 2, "y": 2},
+        {"action": "click", "x": 3, "y": 3},
+    ], capture=False)
+    assert len(executor.calls) == 3
+    assert "Ran all 3 steps" in result
+
+
+def test_a_sequence_stops_at_the_first_bad_step(rig):
+    """Carrying on after a failed step types into a window that never got the
+    click before it, which is worse than stopping."""
+    executor, _ = rig
+    result = _fn(server.run_sequence)([
+        {"action": "click", "x": 1, "y": 1},
+        {"action": "nonsense"},
+        {"action": "type_text", "text": "must not happen"},
+    ], capture=False)
+    assert [c["action"] for c in executor.calls] == ["left_click"]
+    assert "stopped at step 2" in result
+    assert "unknown action" in result
+
+
+def test_a_sequence_step_missing_arguments_stops_it(rig):
+    executor, _ = rig
+    result = _fn(server.run_sequence)([
+        {"action": "click"},
+        {"action": "type_text", "text": "no"},
+    ], capture=False)
+    assert executor.calls == []
+    assert "bad arguments" in result
+
+
+def test_a_sequence_maps_the_click_shorthands(rig):
+    executor, _ = rig
+    _fn(server.run_sequence)([
+        {"action": "double_click", "x": 1, "y": 1},
+        {"action": "right_click", "x": 2, "y": 2},
+    ], capture=False)
+    assert [c["action"] for c in executor.calls] == ["double_click", "right_click"]
+
+
+def test_an_over_long_sequence_is_refused_whole(rig):
+    """The cap bounds what a single client approval can authorise."""
+    executor, _ = rig
+    steps = [{"action": "click", "x": 1, "y": 1}] * (server.MAX_SEQUENCE_STEPS + 1)
+    result = _fn(server.run_sequence)(steps, capture=False)
+    assert executor.calls == []
+    assert "at most" in result
+
+
+def test_an_empty_sequence_is_reported_not_raised(rig):
+    assert "at least one step" in _fn(server.run_sequence)([], capture=False)
+
+
+def test_the_marker_leads_each_step_of_a_sequence(rig):
+    _, marker = rig
+    _fn(server.run_sequence)([
+        {"action": "click", "x": 1, "y": 1},
+        {"action": "click", "x": 2, "y": 2},
+    ], capture=False)
+    assert len(marker.glides) == 2
+
+
+# ------------------------------------------------------------ instructions
+
+
+def test_instructions_tell_the_model_not_to_re_screenshot():
+    """The saving is only real if the model stops asking for the picture it
+    was just handed."""
+    assert "do not call screenshot" in server.SERVER_INSTRUCTIONS.lower()
+
+
+def test_instructions_mention_batching_and_regions():
+    text = server.SERVER_INSTRUCTIONS.lower()
+    assert "run_sequence" in text
+    assert "region" in text

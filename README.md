@@ -78,7 +78,7 @@ Your client asks you to approve each tool call the first time.
 | Tool | What it does |
 |---|---|
 | `get_screen_info` | Reports the coordinate space Claude should use |
-| `screenshot` | Captures the screen |
+| `screenshot` | Captures the screen, or a region of it |
 | `click` | Clicks a point — left, right or middle; single, double or triple; optional held modifiers |
 | `move_mouse` | Moves the pointer without clicking |
 | `drag` | Presses, drags, releases; optional held modifiers |
@@ -86,6 +86,27 @@ Your client asks you to approve each tool call the first time.
 | `type_text` | Enters text into whatever has focus |
 | `press_key` | Presses a key or combination |
 | `wait` | Pauses, capped at 5 seconds |
+| `run_sequence` | Runs up to 12 predictable actions in one call |
+
+**Every action returns the screen it produced.** Claude does not need to follow a click
+with a screenshot, which removes a whole model round trip per step — and the round
+trip, not the click, is what you actually wait for. On a real Control Panel task that
+took this server's share of the work from 28 calls down to 14.
+
+Two ways to make each call cheaper still:
+
+- **Regions.** Any action or `screenshot` accepts `region: [x, y, width, height]` and
+  sends only that rectangle. A dialog-sized 480×360 crop is 74 KB against 304 KB for
+  the full screen, and about a sixth of the image tokens. The reply states the region's
+  offset so coordinates still map back correctly.
+- **Batching.** `run_sequence` takes several steps you can already predict — opening a
+  menu and picking a known item, working a dropdown — and runs them under one call. It
+  stops at the first step that does not happen and tells you which, so a wrong guess
+  costs the rest of the batch and nothing else.
+
+Note that `run_sequence` means one approval in your client covers every step in it. It
+is capped at 12 steps for that reason, and your client shows you the whole list before
+you approve it.
 
 Shell access and file editing are deliberately **not** included. This server
 does computer control and nothing else; pair it with the filesystem MCP server

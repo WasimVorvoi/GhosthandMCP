@@ -169,6 +169,18 @@ def integrity_at(x: int, y: int) -> int | None:
         return None
 
 
+#: Opening words of every refusal explain_block produces. run_sequence has to
+#: tell "this step was refused" from "this step worked" to decide whether the
+#: rest of the batch should run, and matching a prefix it owns beats matching a
+#: sentence someone will later reword.
+BLOCK_PREFIX = "Blocked by Windows UIPI"
+
+
+def is_block_message(text: str) -> bool:
+    """True when a result string is a refusal rather than a completed action."""
+    return text.startswith(BLOCK_PREFIX)
+
+
 def explain_block(ours: int | None, theirs: int | None) -> str | None:
     """The message for a blocked point, or None when input will get through.
 
@@ -180,7 +192,7 @@ def explain_block(ours: int | None, theirs: int | None) -> str | None:
     if theirs <= ours:
         return None
     return (
-        f"Blocked by Windows UIPI: that window runs at {describe_integrity(theirs)} "
+        f"{BLOCK_PREFIX}: that window runs at {describe_integrity(theirs)} "
         f"integrity and this server runs at {describe_integrity(ours)}. Windows "
         f"silently discards synthetic input aimed at a higher-privileged window, "
         f"so the click would report success and do nothing. Restart your MCP "

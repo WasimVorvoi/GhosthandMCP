@@ -121,3 +121,58 @@ def test_jpeg_is_encoded_without_chroma_subsampling():
 
 def test_jpeg_quality_is_high_enough_to_be_lossless_on_text():
     assert screen.JPEG_QUALITY >= 95
+
+
+# ------------------------------------------------------------ region capture
+
+
+def test_region_inside_the_screen_is_left_alone():
+    assert screen.clamp_region(100, 50, 400, 300, 1280, 800) == (100, 50, 400, 300)
+
+
+def test_region_wider_than_the_screen_is_trimmed_to_the_edge():
+    """A region that runs off the right must stop at the edge, not wrap or
+    ask mss for pixels that do not exist."""
+    assert screen.clamp_region(1000, 0, 900, 100, 1280, 800) == (1000, 0, 280, 100)
+
+
+def test_region_starting_off_screen_is_pulled_back_inside():
+    x, y, w, h = screen.clamp_region(-50, -80, 200, 200, 1280, 800)
+    assert (x, y) == (0, 0)
+
+
+def test_a_region_entirely_off_screen_collapses_rather_than_raising():
+    """A crop is a speed optimisation; it must never be the reason an action
+    fails, so a nonsense region degrades to one pixel at the edge."""
+    x, y, w, h = screen.clamp_region(99999, 99999, 10, 10, 1280, 800)
+    assert (x, y) == (1279, 799)
+    assert w >= 1 and h >= 1
+
+
+def test_zero_sized_region_still_yields_a_real_pixel():
+    _, _, w, h = screen.clamp_region(10, 10, 0, 0, 1280, 800)
+    assert (w, h) == (1, 1)
+
+
+def test_full_capture_reports_no_origin_offset():
+    frame = screen.Screen(max_edge=640).capture()
+    assert (frame.origin_x, frame.origin_y) == (0, 0)
+
+
+def test_region_capture_returns_the_requested_size_and_its_origin():
+    """The offset is the whole safety story for regions: without it every
+    coordinate read off the crop is wrong by the crop's position."""
+    scr = screen.Screen(max_edge=640)
+    frame = scr.capture(region=(10, 20, 200, 150))
+    assert (frame.model_width, frame.model_height) == (200, 150)
+    assert (frame.origin_x, frame.origin_y) == (10, 20)
+    image = Image.open(io.BytesIO(frame.data))
+    assert image.size == (200, 150)
+
+
+def test_a_region_is_smaller_on_the_wire_than_the_whole_screen():
+    """The point of regions is fewer bytes and fewer image tokens."""
+    scr = screen.Screen(max_edge=640)
+    whole = scr.capture()
+    part = scr.capture(region=(0, 0, 120, 90))
+    assert len(part.data) < len(whole.data)
