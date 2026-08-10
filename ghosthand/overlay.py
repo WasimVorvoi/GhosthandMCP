@@ -648,6 +648,7 @@ class CursorOverlayService:
         #: atomic under the GIL, and a stale read costs one 5 ms poll.
         self._last_status = 0.0
         self._root = None
+        self._stopping = False
 
     @property
     def usable(self) -> bool:
@@ -670,6 +671,17 @@ class CursorOverlayService:
         try:
             root = tk.Tk()
             root.withdraw()
+            # Tk records the first root created in the process as the module
+            # global tkinter._default_root. Ours is created on this worker
+            # thread, so leaving it there hands the MAIN thread a reference to
+            # an interpreter it does not own -- and the main thread is where
+            # interpreter finalisation runs at exit, which aborts the process
+            # with "Tcl_AsyncDelete: async handler deleted by the wrong thread".
+            # Every widget in this module passes its master explicitly, so the
+            # default root is never needed; dropping the global is what keeps
+            # this interpreter reachable only from the thread that owns it.
+            if getattr(tk, "_default_root", None) is root:
+                tk._default_root = None
             self._root = root
             overlay = CursorOverlay(root, self._screen_w, self._screen_h)
             if overlay.capture_safe and verify_with is not None:
@@ -740,6 +752,7 @@ class CursorOverlayService:
                 # -- and an abort replaces the exit code, so a harness that
                 # passed every check still reports failure.
                 self._usable = False
+                self._stopping = True
                 if self._overlay is not None:
                     self._overlay.destroy_overlay()
                     self._overlay = None
@@ -748,9 +761,12 @@ class CursorOverlayService:
                     self._badge = None
                 root, self._root = self._root, None
                 if root is not None:
-                    # destroy() as well as quit(): quit() only ends mainloop and
-                    # leaves the interpreter alive, which surfaces later as a
-                    # Tcl_AsyncDelete abort during interpreter teardown.
+                    # Both, here, on the thread that owns the interpreter.
+                    # quit() alone leaves the interpreter alive to be finalised
+                    # by whichever thread happens to collect it later, which is
+                    # the Tcl_AsyncDelete abort; deferring destroy() to after
+                    # mainloop in _run reintroduced it in the modes that also
+                    # spawn a subprocess.
                     root.quit()
                     try:
                         root.destroy()
@@ -758,12 +774,8 @@ class CursorOverlayService:
                         pass
                 if done is not None:
                     done.set()
-                # Nothing below this may run: the widgets are gone and the
-                # interpreter with them, so both the idle watchdog and the
-                # reschedule would be operating on a destroyed root. Clearing
-                # _root first is what stops the next after() from being asked
-                # for at all -- asking is itself the TclError that used to
-                # surface as the Tcl_AsyncDelete abort.
+                # Nothing below may run: the widgets are gone, so the idle
+                # watchdog and the reschedule would both touch dead objects.
                 return
             if done is not None:
                 done.set()
@@ -786,7 +798,7 @@ class CursorOverlayService:
                 and run_looks_over(self._last_status, now, STATUS_IDLE_SECONDS)):
             self._badge.hide()
 
-        if self._root is not None:
+        if self._root is not None and not self._stopping:
             # Every command waits up to one poll interval before it is even
             # seen, and glide_to blocks a tool call on that. 5 ms of polling on
             # an otherwise idle Tk thread costs nothing measurable and takes the
@@ -843,8 +855,18 @@ class CursorOverlayService:
         self._commands.put(("hide", (), None))
 
     def stop(self) -> None:
-        if self._thread is not None:
-            self._commands.put(("stop", (), None))
+        """Ask the Tk thread to tear the overlays down and end.
+
+        Deliberately does NOT join. Blocking the caller here while the Tk
+        thread dismantles its own interpreter reliably produced a
+        Tcl_AsyncDelete abort at exit; the thread is a daemon and its teardown
+        is self-contained, so posting the command and returning is both safe
+        and what the measured-clean path does.
+        """
+        if self._thread is None:
+            return
+        self._commands.put(("stop", (), None))
+        self._thread = None
 
 
 #: The marker contributes on the order of fifty accent pixels. A desktop with

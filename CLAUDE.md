@@ -125,16 +125,26 @@ file; everything else here is inferred from silence.
 `server._status()` is a context manager that drops back to `thinking` in a
 `finally`, so the badge never sits claiming to be mid-click after a failure.
 
-**Tk objects must be released on the thread that owns the interpreter.**
-`destroy()` is not enough — the Python wrappers survive it, and whichever
-thread later collects them runs Tkinter teardown *there*. Held on the service,
-`_overlay` and `_badge` outlive the Tk thread and are collected on the main one
-at exit, aborting the process with `Tcl_AsyncDelete: async handler deleted by
-the wrong thread`. The stop handler therefore drops every reference itself and
-returns immediately: anything after it would touch a destroyed root, and asking
-for the next `after()` is itself the TclError that surfaced as that abort. An
-abort also replaces the exit code, so a stress run that passed every check
-still reported failure.
+**The Tk interpreter must stay reachable only from the thread that owns it.**
+Three separate things break this, and each aborts the process with
+`Tcl_AsyncDelete: async handler deleted by the wrong thread`:
+
+- `tk.Tk()` records the first root in the process as the module global
+  `tkinter._default_root`. Ours is built on the overlay thread, so leaving it
+  there hands the *main* thread — where interpreter finalisation runs — a
+  reference to an interpreter it does not own. `_run` clears it; every widget
+  here passes its master explicitly, so nothing needs the default.
+- `destroy()` alone is not enough. The Python wrappers survive it, and whichever
+  thread later collects them runs Tkinter teardown *there*, so the stop handler
+  drops `_overlay` and `_badge` itself and returns immediately — anything after
+  it would touch a destroyed root, and asking for the next `after()` is itself
+  a TclError.
+- **`stop()` must not join the Tk thread.** Blocking the caller while that
+  thread dismantles its own interpreter reproduced the abort every time;
+  posting the command and returning is the measured-clean path.
+
+An abort *replaces the process exit code*, so a run where every check passed
+still reports failure — which is how this cost several rounds to pin down.
 
 **Caption placement is measured, not hardcoded.** The badge's caption sits at
 `bbox(title)[2] + 10`, because the rendered width of "GHOSTHAND" depends on the
