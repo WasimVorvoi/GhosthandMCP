@@ -506,6 +506,33 @@ class StatusBadge:
             fill=BADGE_TEXT_DIM, font=("Segoe UI", 9),
         )
 
+    def _fit_caption(self, text: str) -> None:
+        """Set the caption, shortened until it actually fits the badge.
+
+        Trimming by character count does not work: forty characters of "M" is
+        609 px against a 300 px badge, so a long label ran straight out of the
+        pill. Width is the only thing that can be trimmed against, and it has
+        to be measured because it depends on the font Windows resolves.
+
+        Binary search rather than one character at a time, because this runs on
+        the Tk thread and every probe is a real text-layout call.
+        """
+        limit = BADGE_W - 12
+        self._canvas.itemconfigure(self._caption, text=text)
+        bounds = self._canvas.bbox(self._caption)
+        if bounds is None or bounds[2] <= limit:
+            return
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            self._canvas.itemconfigure(self._caption, text=text[:mid] + "...")
+            probe = self._canvas.bbox(self._caption)
+            if probe is not None and probe[2] <= limit:
+                low = mid
+            else:
+                high = mid - 1
+        self._canvas.itemconfigure(self._caption, text=text[:low] + "...")
+
     def _redraw(self) -> None:
         acting = self._state == "acting"
         # Acting breathes noticeably; thinking barely stirs, so the two read
@@ -520,9 +547,10 @@ class StatusBadge:
         self._canvas.itemconfigure(
             self._dot, fill=ACCENT_HEX if acting else ACCENT_DIM_HEX
         )
+        # Colour only. The caption's text is fitted in set_state, because
+        # measuring it costs a text-layout call and this runs every pulse frame.
         self._canvas.itemconfigure(
-            self._caption, text=self._label,
-            fill=BADGE_TEXT if acting else BADGE_TEXT_DIM,
+            self._caption, fill=BADGE_TEXT if acting else BADGE_TEXT_DIM
         )
 
     def _pulse(self) -> None:
@@ -550,7 +578,8 @@ class StatusBadge:
             self.hide()
             return
         self._state = state
-        self._label = label[:40]
+        self._label = label[:120]  # a bound on layout work, not on appearance
+        self._fit_caption(self._label)
         if not self._visible:
             left, top = badge_origin(self._screen_w, self._screen_h)
             self._win.geometry(f"{BADGE_W}x{BADGE_H}+{left}+{top}")
