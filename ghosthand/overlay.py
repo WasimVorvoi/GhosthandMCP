@@ -400,6 +400,19 @@ class CursorOverlay:
             pass
 
 
+def run_looks_over(last_status: float, now: float,
+                   timeout: float = STATUS_IDLE_SECONDS) -> bool:
+    """Has enough silence passed to treat the run as finished?
+
+    Pure, so the rule can be tested without a display or a clock. A zero stamp
+    means nothing has happened yet, which is not the same as a run that has
+    just ended and must not retire anything.
+    """
+    if last_status <= 0.0:
+        return False
+    return (now - last_status) > timeout
+
+
 def badge_origin(
     screen_w: int, screen_h: int, margin: int = BADGE_MARGIN
 ) -> tuple[int, int]:
@@ -697,9 +710,17 @@ class CursorOverlayService:
 
         # "Finished" is inferred from silence, because nothing tells this
         # process a task ended. See STATUS_IDLE_SECONDS.
-        if (self._badge is not None and self._badge.state != "hidden"
-                and time.monotonic() - self._last_status > STATUS_IDLE_SECONDS):
-            self._badge.hide()
+        #
+        # The marker retires here too. It is otherwise only ever hidden by a
+        # capture, so a run whose last action did not take one -- or that ended
+        # on a refusal -- left an orange ring sitting on the desktop pointing at
+        # a click that finished long ago. Both cues going out together is what
+        # makes "nothing on screen" mean "nothing is happening".
+        if run_looks_over(self._last_status, time.monotonic()):
+            if self._badge is not None and self._badge.state != "hidden":
+                self._badge.hide()
+            if self._overlay is not None and self._overlay.visible:
+                self._overlay.hide()
 
         if self._root is not None:
             # Every command waits up to one poll interval before it is even
@@ -717,6 +738,7 @@ class CursorOverlayService:
         """
         if not self._usable:
             return
+        self._last_status = time.monotonic()
         done = threading.Event()
         self._commands.put(("glide", (x, y), done))
         done.wait(timeout)
@@ -730,9 +752,11 @@ class CursorOverlayService:
     def _status(self, state: str, label: str) -> None:
         """Post a badge state. Never blocks: the user's read-out of what is
         happening must not be able to slow down the thing it describes."""
+        # Stamped before the badge check, because the marker retires on this
+        # clock too and must still do so when there is no badge to drive.
+        self._last_status = time.monotonic()
         if self._badge is None:
             return
-        self._last_status = time.monotonic()
         self._commands.put(("status", (state, label), None))
 
     def working(self, label: str = "") -> None:

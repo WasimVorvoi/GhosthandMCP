@@ -176,3 +176,29 @@ def test_the_badge_pulse_respects_the_windows_timer_tick():
     """Same constraint as the glide: asking for more than one 15.6ms tick per
     frame silently costs two."""
     assert overlay.BADGE_PULSE_MS <= 15
+
+
+# ------------------------------------------------- retiring a finished run
+
+
+def test_a_fresh_service_does_not_retire_anything():
+    """A zero stamp means nothing has happened yet, which is not the same as
+    a run that just ended - retiring on it would hide the marker the moment
+    the server started."""
+    assert overlay.run_looks_over(0.0, 1_000_000.0) is False
+
+
+def test_a_run_is_not_over_while_actions_are_still_arriving():
+    now = 1000.0
+    assert overlay.run_looks_over(now - 1.0, now) is False
+    assert overlay.run_looks_over(now - 5.7, now) is False
+
+
+def test_a_run_is_over_once_the_timeout_has_passed():
+    now = 1000.0
+    assert overlay.run_looks_over(now - overlay.STATUS_IDLE_SECONDS - 0.1, now)
+
+
+def test_the_boundary_itself_is_not_yet_over():
+    now = 1000.0
+    assert overlay.run_looks_over(now - overlay.STATUS_IDLE_SECONDS, now) is False
