@@ -105,6 +105,29 @@ difference. An absolute "are there accent pixels?" test gives false positives fr
 desktop colours and false negatives from a marker that never rendered. If exclusion
 cannot be proven, the service degrades to doing nothing.
 
+**The status badge exists because the server cannot answer "are you done?".**
+`StatusBadge` (top-right, capture-excluded like the marker) reports three states:
+`acting` while a tool call runs, `thinking` between calls, hidden after
+`STATUS_IDLE_SECONDS`. That third state is an *inference*, not knowledge — this
+process only ever sees individual tool calls, and the pause where Claude decides
+the next click is indistinguishable from the pause after the last one. The
+timeout is 8 s because it has to clear the ~5.7 s gap between consecutive calls
+without leaving the user staring at a badge that has nothing left to say. The
+badge rides on the marker's exclusion verdict rather than being verified
+separately: same API, same process, and an unexcluded badge would caption
+Claude's own actions into every screenshot Claude then reads.
+
+`server._status()` is a context manager that drops back to `thinking` in a
+`finally`, which is what makes the badge go quiet on its own when a run ends —
+including when an action raises.
+
+**Caption placement is measured, not hardcoded.** The badge's caption sits at
+`bbox(title)[2] + 10`, because the rendered width of "GHOSTHAND" depends on the
+font Windows resolves, and a fixed offset drew the caption on top of the title.
+`StressTest`-style visual checks are the only way to catch this: the badge is
+excluded from capture, so it can ship looking broken and no screenshot will
+show it. Turn exclusion off, capture, turn it back on.
+
 **Screenshots are JPEG, and the two settings are load-bearing.** `q95` with
 `subsampling=0` measured 36.9 dB PSNR on high-gradient pixels against the lossless
 encode of the identical resize — past the ~33.5 dB that the usual 40 dB whole-frame

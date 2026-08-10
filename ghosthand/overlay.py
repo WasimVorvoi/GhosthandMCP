@@ -19,12 +19,40 @@ it asks for a move through the event queue and waits on a threading.Event.
 from __future__ import annotations
 
 import io
+import math
 import queue
 import threading
+import time
 import tkinter as tk
 
 ACCENT_RGB = (217, 119, 87)  # #D97757
 ACCENT_HEX = "#D97757"
+
+# ---------------------------------------------------------------- status badge
+ACCENT_DIM_HEX = "#8A5040"
+BADGE_BG = "#16161A"
+BADGE_BORDER = "#33333D"
+BADGE_TEXT = "#F5F5F7"
+BADGE_TEXT_DIM = "#9AA0A6"
+
+BADGE_W, BADGE_H = 300, 38
+BADGE_MARGIN = 16
+
+#: How long after the last action the badge waits before deciding the run is
+#: over and hiding itself.
+#:
+#: This number exists because the server cannot answer the question the user
+#: actually has. It sees individual tool calls; it never sees "the task is
+#: finished", because between two calls Claude thinking about the next click and
+#: Claude having stopped look identical from here. So "finished" is inferred
+#: from silence, and the threshold has to clear the gap between consecutive
+#: calls -- measured at ~5.7s on the Control Panel run -- without making the
+#: user sit and wonder. Eight seconds clears a normal gap and still feels prompt.
+STATUS_IDLE_SECONDS = 8.0
+
+#: Pulse animation frame interval, capped at one Windows timer tick for the same
+#: reason the glide is -- see FRAME_INTERVAL_MS.
+BADGE_PULSE_MS = 15
 
 # A colour that never appears in the marker artwork, used as the transparency
 # key so the square window reads as just the ring.
@@ -372,6 +400,174 @@ class CursorOverlay:
             pass
 
 
+def badge_origin(
+    screen_w: int, screen_h: int, margin: int = BADGE_MARGIN
+) -> tuple[int, int]:
+    """Top-left corner for the badge, pinned to the top-right of the screen.
+
+    Pure so the placement is testable without a display. Deliberately not the
+    top-left: that corner is pyautogui's failsafe, the one thing that aborts a
+    run mid-action, and it should stay unobstructed and unambiguous.
+    """
+    return max(0, screen_w - BADGE_W - margin), max(0, margin)
+
+
+class StatusBadge:
+    """A small always-on-top badge saying whether Ghosthand is currently acting.
+
+    Three states, because that is exactly what this process can honestly report:
+
+        acting   - a tool call is executing right now, and the label says which
+        thinking - no call in flight, but one happened recently, so the model
+                   is presumably deciding what to do next
+        hidden   - nothing for STATUS_IDLE_SECONDS, which is the closest thing
+                   to "finished" that the server is in a position to claim
+
+    Like the cursor marker this must be invisible to screen capture. A badge
+    Claude could see would sit in the corner of every screenshot describing what
+    Claude was doing at the time, which is both noise and a feedback loop.
+    """
+
+    def __init__(self, master, screen_w: int, screen_h: int) -> None:
+        self._screen_w = int(screen_w)
+        self._screen_h = int(screen_h)
+        self.capture_safe = True
+        self.fallback_reason: str | None = None
+        self._state = "hidden"
+        self._label = ""
+        self._phase = 0
+        self._visible = False
+        self._destroyed = False
+        self._pulsing = False
+
+        self._win = tk.Toplevel(master)
+        self._win.withdraw()
+        self._win.overrideredirect(True)
+        self._win.attributes("-topmost", True)
+        try:
+            self._win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        except tk.TclError:
+            pass
+
+        self._canvas = tk.Canvas(
+            self._win, width=BADGE_W, height=BADGE_H, bg=TRANSPARENT_KEY,
+            highlightthickness=0, bd=0,
+        )
+        self._canvas.pack()
+        self._build()
+
+        left, top = badge_origin(self._screen_w, self._screen_h)
+        self._win.geometry(f"{BADGE_W}x{BADGE_H}+{left}+{top}")
+        self._win.update_idletasks()
+        self.capture_safe, self.fallback_reason = apply_overlay_styles(
+            self._win, click_through=True
+        )
+
+    # ------------------------------------------------------------- appearance
+
+    def _rounded(self, x0, y0, x1, y1, r, **kw):
+        points = [
+            x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+            x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0,
+        ]
+        return self._canvas.create_polygon(points, smooth=True, **kw)
+
+    def _build(self) -> None:
+        self._rounded(1, 1, BADGE_W - 1, BADGE_H - 1, 10,
+                      fill=BADGE_BG, outline=BADGE_BORDER, width=1)
+        self._dot = self._canvas.create_oval(
+            15, BADGE_H // 2 - 4, 23, BADGE_H // 2 + 4,
+            fill=ACCENT_HEX, outline="",
+        )
+        self._title = self._canvas.create_text(
+            34, BADGE_H // 2, anchor="w", text="GHOSTHAND",
+            fill=BADGE_TEXT, font=("Segoe UI", 9, "bold"),
+        )
+        # Measured, not guessed: the rendered width of "GHOSTHAND" depends on
+        # the font Windows actually resolves, and a hardcoded offset put the
+        # caption on top of the title.
+        bounds = self._canvas.bbox(self._title)
+        caption_x = (bounds[2] if bounds else 110) + 10
+        self._caption = self._canvas.create_text(
+            caption_x, BADGE_H // 2, anchor="w", text="",
+            fill=BADGE_TEXT_DIM, font=("Segoe UI", 9),
+        )
+
+    def _redraw(self) -> None:
+        acting = self._state == "acting"
+        # Acting breathes noticeably; thinking barely stirs, so the two read
+        # differently out of the corner of an eye without needing to be read.
+        amplitude = 2.4 if acting else 0.9
+        period = 26.0 if acting else 70.0
+        radius = 4 + amplitude * (0.5 + 0.5 * math.sin(self._phase / period * math.tau))
+        cx, cy = 19, BADGE_H // 2
+        self._canvas.coords(
+            self._dot, cx - radius, cy - radius, cx + radius, cy + radius
+        )
+        self._canvas.itemconfigure(
+            self._dot, fill=ACCENT_HEX if acting else ACCENT_DIM_HEX
+        )
+        self._canvas.itemconfigure(
+            self._caption, text=self._label,
+            fill=BADGE_TEXT if acting else BADGE_TEXT_DIM,
+        )
+
+    def _pulse(self) -> None:
+        if self._destroyed or not self._visible:
+            self._pulsing = False
+            return
+        self._phase += 1
+        self._redraw()
+        self._win.after(BADGE_PULSE_MS, self._pulse)
+
+    # ------------------------------------------------------------------ state
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def label(self) -> str:
+        return self._label
+
+    def set_state(self, state: str, label: str = "") -> None:
+        if self._destroyed:
+            return
+        if state == "hidden":
+            self.hide()
+            return
+        self._state = state
+        self._label = label[:40]
+        if not self._visible:
+            left, top = badge_origin(self._screen_w, self._screen_h)
+            self._win.geometry(f"{BADGE_W}x{BADGE_H}+{left}+{top}")
+            self._win.deiconify()
+            self._visible = True
+        self._win.lift()
+        self._redraw()
+        if not self._pulsing:
+            self._pulsing = True
+            self._pulse()
+
+    def hide(self) -> None:
+        if self._destroyed:
+            return
+        self._state = "hidden"
+        self._label = ""
+        self._visible = False
+        self._win.withdraw()
+
+    def destroy_overlay(self) -> None:
+        if self._destroyed:
+            return
+        self._destroyed = True
+        self._visible = False
+        try:
+            self._win.destroy()
+        except tk.TclError:
+            pass
+
+
 class CursorOverlayService:
     """Owns the marker on a dedicated Tk thread, with a thread-safe interface.
 
@@ -395,6 +591,11 @@ class CursorOverlayService:
         self._usable = False
         self._reason: str | None = None
         self._overlay: CursorOverlay | None = None
+        self._badge: StatusBadge | None = None
+        #: Monotonic stamp of the last status update, read by the idle watchdog
+        #: on the Tk thread. Written from the MCP thread; a float assignment is
+        #: atomic under the GIL, and a stale read costs one 5 ms poll.
+        self._last_status = 0.0
         self._root = None
 
     @property
@@ -432,6 +633,21 @@ class CursorOverlayService:
             self._overlay = overlay
             self._usable = overlay.capture_safe
             self._reason = overlay.fallback_reason
+
+            # The badge rides on the marker's verdict rather than being proven
+            # separately: it uses the same exclusion API in the same process, so
+            # if the marker could not be hidden from capture the badge cannot be
+            # either -- and an unexcluded badge would put a caption describing
+            # Claude's own actions into every screenshot Claude reads.
+            if self._usable:
+                try:
+                    badge = StatusBadge(root, self._screen_w, self._screen_h)
+                    if badge.capture_safe:
+                        self._badge = badge
+                    else:
+                        badge.destroy_overlay()
+                except Exception:
+                    self._badge = None  # a viewing aid never fails a tool call
         except Exception as exc:
             self._usable = False
             self._reason = f"{type(exc).__name__}: {exc}"
@@ -460,13 +676,30 @@ class CursorOverlayService:
                 continue
             if command == "hide" and self._overlay is not None:
                 self._overlay.hide()
+            elif command == "status" and self._badge is not None:
+                self._badge.set_state(args[0], args[1])
             elif command == "stop":
                 if self._overlay is not None:
                     self._overlay.destroy_overlay()
+                if self._badge is not None:
+                    self._badge.destroy_overlay()
                 if self._root is not None:
+                    # destroy() as well as quit(): quit() only ends mainloop and
+                    # leaves the interpreter alive, which surfaces later as a
+                    # Tcl_AsyncDelete abort during interpreter teardown.
                     self._root.quit()
+                    try:
+                        self._root.destroy()
+                    except Exception:
+                        pass
             if done is not None:
                 done.set()
+
+        # "Finished" is inferred from silence, because nothing tells this
+        # process a task ended. See STATUS_IDLE_SECONDS.
+        if (self._badge is not None and self._badge.state != "hidden"
+                and time.monotonic() - self._last_status > STATUS_IDLE_SECONDS):
+            self._badge.hide()
 
         if self._root is not None:
             # Every command waits up to one poll interval before it is even
@@ -491,6 +724,31 @@ class CursorOverlayService:
     def hide(self) -> None:
         if self._usable:
             self._commands.put(("hide", (), None))
+
+    # ------------------------------------------------------------ status badge
+
+    def _status(self, state: str, label: str) -> None:
+        """Post a badge state. Never blocks: the user's read-out of what is
+        happening must not be able to slow down the thing it describes."""
+        if self._badge is None:
+            return
+        self._last_status = time.monotonic()
+        self._commands.put(("status", (state, label), None))
+
+    def working(self, label: str = "") -> None:
+        """An action is executing right now."""
+        self._status("acting", label)
+
+    def thinking(self, label: str = "") -> None:
+        """No action in flight; the model is presumably deciding the next one."""
+        self._status("thinking", label or "thinking...")
+
+    def idle(self) -> None:
+        """Hide the badge immediately rather than waiting out the timeout."""
+        if self._badge is None:
+            return
+        self._last_status = 0.0
+        self._commands.put(("status", ("hidden", ""), None))
 
     def stop(self) -> None:
         if self._thread is not None:

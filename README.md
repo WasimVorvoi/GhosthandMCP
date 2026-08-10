@@ -112,6 +112,26 @@ Shell access and file editing are deliberately **not** included. This server
 does computer control and nothing else; pair it with the filesystem MCP server
 if you want file access.
 
+## Knowing when it is working
+
+A small badge appears in the **top-right** of your screen while Ghosthand is
+active, so you are never left wondering whether it is mid-task or finished:
+
+- **Bright dot, naming the action** — an action is executing right now
+  (`clicking (480, 300)`, `typing "shopping list"`)
+- **Dim dot, "thinking…"** — nothing is executing; Claude is deciding what to
+  do next
+- **Gone** — nothing has happened for 8 seconds, so the run is over
+
+That last one is a judgement, not a fact. This server only sees individual tool
+calls; it is never told a task has ended, and the pause while Claude decides
+the next click looks exactly like the pause after the last one. So "finished"
+is inferred from silence. Eight seconds comfortably clears a normal gap between
+actions.
+
+Claude cannot see the badge — it is excluded from screenshots, like the cursor
+marker.
+
 ## Stopping it
 
 **Your client is the safety gate.** It asks before each tool call, and denying

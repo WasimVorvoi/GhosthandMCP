@@ -12,6 +12,7 @@ slamming the pointer into the top-left corner still raises mid-action.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import gc
 import hashlib
@@ -147,6 +148,7 @@ def _capture_blocks(region=None, force: bool = False) -> list:
     """The picture half of a tool result: a note, and an image when useful."""
     global _last_capture, _captures_since_release
 
+    _marker.working("looking at the screen")
     _marker.hide()
     frame = _screen.capture(region)
     digest = hashlib.sha256(frame.data).hexdigest()
@@ -159,6 +161,7 @@ def _capture_blocks(region=None, force: bool = False) -> list:
         _captures_since_release = 0
         release_memory()
 
+    _marker.thinking()
     if unchanged:
         return ["Screen is byte-for-byte identical to the last image you were "
                 "sent, so it is not repeated here. If you need to see it again "
@@ -286,30 +289,51 @@ def _ran(text: str) -> tuple[str, bool]:
     return text, not privilege.is_block_message(text)
 
 
+@contextlib.contextmanager
+def _status(label: str):
+    """Show what is happening on the badge for the duration of an action.
+
+    The user cannot otherwise tell a run that is mid-step from one that has
+    finished, because the pause between two tool calls is the model thinking
+    and looks exactly like the pause after the last one. Dropping back to
+    "thinking" in a finally is what makes the badge fall silent on its own when
+    a run really does end, including the paths where an action raises.
+    """
+    _marker.working(label)
+    try:
+        yield
+    finally:
+        _marker.thinking()
+
+
 def _do_click(x: int, y: int, button: str = "left", count: int = 1,
               modifiers: str = "") -> tuple[str, bool]:
     action = _CLICK_ACTIONS.get((button, count))
     if action is None:
         return (f"Unsupported combination: button={button!r} count={count}. "
                 "Use left with 1-3, or right/middle with 1."), False
-    return _ran(_act(
-        {"action": action, "coordinate": [x, y], "modifiers": modifiers},
-        point=(x, y),
-    ))
+    verb = {2: "double-clicking", 3: "triple-clicking"}.get(count, "clicking")
+    with _status(f"{verb} ({x}, {y})"):
+        return _ran(_act(
+            {"action": action, "coordinate": [x, y], "modifiers": modifiers},
+            point=(x, y),
+        ))
 
 
 def _do_move(x: int, y: int) -> tuple[str, bool]:
-    return _ran(_act({"action": "mouse_move", "coordinate": [x, y]},
-                     point=(x, y)))
+    with _status(f"moving to ({x}, {y})"):
+        return _ran(_act({"action": "mouse_move", "coordinate": [x, y]},
+                         point=(x, y)))
 
 
 def _do_drag(from_x: int, from_y: int, to_x: int, to_y: int,
              modifiers: str = "") -> tuple[str, bool]:
-    return _ran(_act(
-        {"action": "left_click_drag", "modifiers": modifiers,
-         "start_coordinate": [from_x, from_y], "coordinate": [to_x, to_y]},
-        point=(to_x, to_y),
-    ))
+    with _status(f"dragging to ({to_x}, {to_y})"):
+        return _ran(_act(
+            {"action": "left_click_drag", "modifiers": modifiers,
+             "start_coordinate": [from_x, from_y], "coordinate": [to_x, to_y]},
+            point=(to_x, to_y),
+        ))
 
 
 def _do_scroll(x: int, y: int, direction: str = "down", amount: int = 3,
@@ -317,25 +341,30 @@ def _do_scroll(x: int, y: int, direction: str = "down", amount: int = 3,
     if direction not in ("up", "down", "left", "right"):
         return (f"direction must be 'up', 'down', 'left' or 'right', "
                 f"got {direction!r}"), False
-    return _ran(_act(
-        {"action": "scroll", "coordinate": [x, y], "modifiers": modifiers,
-         "scroll_direction": direction, "scroll_amount": amount},
-        point=(x, y),
-    ))
+    with _status(f"scrolling {direction}"):
+        return _ran(_act(
+            {"action": "scroll", "coordinate": [x, y], "modifiers": modifiers,
+             "scroll_direction": direction, "scroll_amount": amount},
+            point=(x, y),
+        ))
 
 
 def _do_type(text: str) -> tuple[str, bool]:
-    return _ran(_executor.run({"action": "type", "text": text}))
+    preview = text if len(text) <= 18 else text[:18] + "..."
+    with _status(f'typing "{preview}"'):
+        return _ran(_executor.run({"action": "type", "text": text}))
 
 
 def _do_key(combo: str) -> tuple[str, bool]:
     if not combo.strip():
         return "press_key needs a key name, for example 'Return' or 'ctrl+s'.", False
-    return _ran(_executor.run({"action": "key", "text": combo}))
+    with _status(f"pressing {combo}"):
+        return _ran(_executor.run({"action": "key", "text": combo}))
 
 
 def _do_wait(seconds: float = 1.0) -> tuple[str, bool]:
-    return _ran(_executor.run({"action": "wait", "duration": seconds}))
+    with _status(f"waiting {seconds:g}s"):
+        return _ran(_executor.run({"action": "wait", "duration": seconds}))
 
 
 @mcp.tool()

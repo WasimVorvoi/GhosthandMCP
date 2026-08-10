@@ -30,12 +30,22 @@ class SilentMarker:
     def __init__(self):
         self.glides = []
         self.hidden = 0
+        self.states = []
 
     def glide_to(self, x, y, timeout=3.0):
         self.glides.append((x, y))
 
     def hide(self):
         self.hidden += 1
+
+    def working(self, label=""):
+        self.states.append(("acting", label))
+
+    def thinking(self, label=""):
+        self.states.append(("thinking", label))
+
+    def idle(self):
+        self.states.append(("hidden", ""))
 
     def stop(self):
         pass
@@ -508,3 +518,74 @@ def test_instructions_mention_batching_and_regions():
     text = server.SERVER_INSTRUCTIONS.lower()
     assert "run_sequence" in text
     assert "region" in text
+
+
+# ----------------------------------------------------------- status badge
+
+
+def test_an_action_reports_acting_then_thinking(rig):
+    """The badge has to drop back to thinking on its own, or it would sit
+    claiming to be mid-click forever after the last action of a run."""
+    _, marker = rig
+    marker.states.clear()
+    _fn(server.click)(10, 20, capture=False)
+    assert marker.states[0][0] == "acting"
+    assert marker.states[-1][0] == "thinking"
+
+
+def test_the_badge_says_what_the_action_is(rig):
+    _, marker = rig
+    marker.states.clear()
+    _fn(server.click)(480, 300, capture=False)
+    assert "clicking (480, 300)" in marker.states[0][1]
+
+
+def test_labels_name_each_kind_of_action(rig):
+    _, marker = rig
+    for call, expected in (
+        (lambda: _fn(server.click)(1, 1, count=2, capture=False), "double-clicking"),
+        (lambda: _fn(server.scroll)(1, 1, direction="up", capture=False), "scrolling up"),
+        (lambda: _fn(server.press_key)("ctrl+s", capture=False), "pressing ctrl+s"),
+        (lambda: _fn(server.wait)(0.01, capture=False), "waiting"),
+        (lambda: _fn(server.drag)(1, 2, 3, 4, capture=False), "dragging"),
+    ):
+        marker.states.clear()
+        call()
+        assert expected in marker.states[0][1], f"expected {expected!r}"
+
+
+def test_a_long_typed_string_is_truncated_on_the_badge(rig):
+    """The badge is 300px wide; a pasted paragraph must not run off it."""
+    _, marker = rig
+    marker.states.clear()
+    _fn(server.type_text)("x" * 400, capture=False)
+    assert len(marker.states[0][1]) < 40
+
+
+def test_the_badge_returns_to_thinking_even_when_the_action_raises(monkeypatch):
+    """Left showing 'acting' after a failure, the badge would be lying about
+    the one thing it exists to report."""
+    marker = SilentMarker()
+    monkeypatch.setattr(server, "_executor", ExplodingExecutor())
+    monkeypatch.setattr(server, "_marker", marker)
+    with pytest.raises(RuntimeError):
+        _fn(server.click)(1, 1, capture=False)
+    assert marker.states[-1][0] == "thinking"
+
+
+def test_a_refused_action_never_claims_to_be_acting(rig):
+    _, marker = rig
+    marker.states.clear()
+    _fn(server.click)(1, 1, button="right", count=3, capture=False)
+    assert marker.states == []
+
+
+def test_every_step_of_a_sequence_updates_the_badge(rig):
+    _, marker = rig
+    marker.states.clear()
+    _fn(server.run_sequence)([
+        {"action": "click", "x": 1, "y": 1},
+        {"action": "type_text", "text": "hi"},
+    ], capture=False)
+    acting = [s for s in marker.states if s[0] == "acting"]
+    assert len(acting) == 2

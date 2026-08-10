@@ -139,3 +139,40 @@ def test_the_pump_polls_faster_than_a_frame():
     """Every command waits up to one poll before it is seen, and glide_to
     blocks a tool call on it."""
     assert overlay.PUMP_INTERVAL_MS < overlay.FRAME_INTERVAL_MS
+
+
+# ------------------------------------------------------------ status badge
+
+
+def test_badge_sits_in_the_top_right():
+    left, top = overlay.badge_origin(1920, 1080)
+    assert left == 1920 - overlay.BADGE_W - overlay.BADGE_MARGIN
+    assert top == overlay.BADGE_MARGIN
+
+
+def test_badge_keeps_clear_of_the_failsafe_corner():
+    """Top-left is pyautogui's failsafe - the only thing that aborts a run
+    mid-action. The badge must never sit anywhere near it."""
+    left, top = overlay.badge_origin(1920, 1080)
+    assert left > 1920 // 2
+
+
+def test_badge_origin_stays_on_screen_when_the_display_is_tiny():
+    """A display narrower than the badge must not push it to a negative
+    coordinate, which would put most of it off the left edge."""
+    left, top = overlay.badge_origin(200, 150)
+    assert left >= 0
+    assert top >= 0
+
+
+def test_the_idle_timeout_clears_a_normal_gap_between_calls():
+    """'Finished' is inferred from silence, so the threshold has to be longer
+    than the pause between two consecutive tool calls - measured at ~5.7s -
+    or the badge would blink out in the middle of every run."""
+    assert overlay.STATUS_IDLE_SECONDS > 5.7
+
+
+def test_the_badge_pulse_respects_the_windows_timer_tick():
+    """Same constraint as the glide: asking for more than one 15.6ms tick per
+    frame silently costs two."""
+    assert overlay.BADGE_PULSE_MS <= 15
