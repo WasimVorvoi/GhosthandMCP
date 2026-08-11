@@ -4,8 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Ghosthand is an **MCP server** (stdio transport) exposing ten Windows desktop-control
-tools: screenshot, mouse, keyboard. Published as `GhosthandMCP`.
+Ghosthand is an **MCP server** (stdio transport) exposing fourteen Windows desktop-control
+tools: screenshot, mouse, keyboard, and element lookup. Published as `GhosthandMCP`.
 
 The single most important structural fact: **this process never calls a model.** The MCP
 client (Claude Desktop / Claude Code) runs inference under the user's own subscription
@@ -32,7 +32,8 @@ computer control and nothing else.
 
 ```powershell
 python -m pip install -e .        # required — see below
-python -m pytest -v               # full suite (100 tests, no display needed)
+python -m pip install -e ".[uia]" # adds comtypes, which `find` needs
+python -m pytest -v               # full suite (239 tests, no display needed)
 python -m pytest tests/test_screen.py -v
 python -m pytest tests/test_screen.py::test_annotate_passes_through_when_no_point -v
 python -m pytest -k clipboard -v
@@ -55,7 +56,69 @@ No linter or formatter is configured.
 
 ## Architecture
 
-Six modules under `ghosthand/`. The parts that need more than one file to understand:
+Eight modules under `ghosthand/`. The parts that need more than one file to understand:
+
+**UI Automation perceives; the real mouse still acts.** `find` reads the controls
+applications publish for accessibility and hands back named elements with short handles,
+which is both far cheaper than a screenshot (a cold Control Panel scan is ~22 ms and a few
+hundred bytes against ~66 ms and 240 KB) and more precise, because there is no coordinate
+to estimate. But `click(target="e3")` still glides the marker and issues a **real click**
+rather than calling `element.Invoke()`. That is a deliberate refusal of the faster path:
+`SERVER_INSTRUCTIONS` already pushes clicking over keyboard shortcuts because a run driven
+by accelerators shows the user nothing, and an invisible `Invoke()` is further down that
+same road. `set_value` is the one sanctioned exception, for controls where clicking is
+genuinely impractical.
+
+**The element layer is split so the decisions can be tested without a desktop.**
+`uia.py` touches COM and nothing else; `elements.py` is pure and holds everything that can
+be wrong in an interesting way — ranking, handle resolution, snapshot diffing, the TTL
+cache. That is what lets the "no test may require a display" rule survive a feature whose
+whole point is reading a live desktop.
+
+**A handle that cannot be resolved is an error, never a coordinate.** `Registry.resolve`
+tries RuntimeId, then (name, control type, parent), then gives up and tells Claude to call
+`find` again. It deliberately does *not* fall back to the position recorded when the handle
+was minted. Reusing a stale coordinate is how a click aimed at Windows Security lands in
+the editor while the reply still reports success.
+
+**Screenshots are now conditional, and `capture` is tri-state.** Under the default
+`"auto"`, an action snapshots the focused window, acts, and diffs; a non-empty diff comes
+back as a line of text and no image. An empty diff means structured verification could not
+account for the action, which is the escalation signal — and it fires for two very
+different reasons that need the same answer: a window that publishes nothing, and a click
+that genuinely changed nothing. `True` and `False` keep their old meanings exactly.
+
+**The fallback is permanent, not transitional.** Tk implements no accessibility at all: a
+scan of `StressTest/target_app.py` returns 16 elements, of which the only named ones are
+Minimize, Maximize and Close. Games, canvases and custom-drawn interfaces are the same.
+`find` returning nothing is a real answer, and the screenshot path must never be removed.
+
+**Enumerating windows through UIA is a trap.** `IUIAutomation`'s desktop element owns every
+top-level window in the session, including hundreds that are hidden, and reading one
+property off each is a blocking cross-process call. Measured: **3.9 s** to enumerate versus
+**384 ms** to scan the six windows that mattered. `uia.top_level_windows()` uses
+`EnumWindows` instead and costs ~1.6 ms. Any scan budget must also stay below
+`REQUEST_TIMEOUT`, or a slow scan is thrown away instead of returned truncated.
+
+**Two UIA properties lie, and both cost a real bug.** A control answers a pattern's
+property whether or not it implements that pattern, so every hyperlink on the desktop
+reported a RangeValue of `0.0` and rendered as `= '0'` until reads were gated on
+`patterns` (`elements.pick_value`). And a ComboBox's inner Text child reports
+**client-relative** coordinates — `(3, 3, 176, 30)` for a window at `(120, 120)` — so
+clicking its centre aimed at the top-left of the screen, which is where the failsafe lives.
+`uia._usable_rect` drops elements whose rectangle shares no area with their window.
+
+**Setting a drop-down programmatically does not notify the application.** UI Automation's
+selection path ends in `CB_SETCURSEL`, which Windows documents as not sending
+`CBN_SELCHANGE`. The control changes, the value reads back correctly, and the application
+is never told — the same "reported success, nothing happened" shape as UIPI, by a different
+route. `server._pick_from_list` therefore expands the list through UIA and **clicks** the
+option with the real mouse.
+
+**`comtypes` is optional.** Without it the server starts, registers all fourteen tools, and
+behaves exactly as it did before this layer existed: `find` reports itself unavailable and
+`"auto"` behaves as `True`. Same discipline as `overlay.py` — a perception aid must never
+be able to fail the action it was describing.
 
 **Coordinate space is scaled, and converted in exactly one place.** Screenshots are
 downscaled (`GHOSTHAND_MAX_EDGE`, default 1280) before being handed to the model, so the
@@ -239,8 +302,20 @@ Treat those references as historical; don't go looking for the files.
 
 Tests must not require a display — the on-screen marker and the live MCP handshake are
 verified by hand. That constraint is why the tricky logic is factored into pure functions
-(`glide_path`, `clamp_to_screen`, `compute_scale`, `exclusion_confirmed`) that can be
-tested without Tk or a monitor.
+(`glide_path`, `clamp_to_screen`, `compute_scale`, `exclusion_confirmed`, and now all of
+`elements.py`) that can be tested without Tk or a monitor.
+
+The element layer needs a target that publishes accessibility information, which the Tk
+target cannot do, so `StressTest/target_win32.py` builds one from standard Win32 controls
+(`BUTTON`, `EDIT`, `COMBOBOX`, `LISTBOX`) that Windows supplies UIA providers for. It is
+driven by `stress.py uia`. `target_app.py` stays as it is: it still covers the coordinate
+path, and it is now also the regression test for the escalation path.
+
+**Guard synthetic input by process, not by window title.** Two copies of a target carry the
+same title, and a title check then reports success while every action goes to the wrong
+process. Guard a click with `_pid_at_point` (what owns the window under the pointer) and a
+keystroke with `_foreground_pid` (what owns the window input will reach) — those are the
+two questions that actually decide where input lands.
 
 ## Local-only notes
 

@@ -20,7 +20,7 @@ import os
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from ghosthand import actions, overlay, privilege, screen
+from ghosthand import actions, elements, overlay, privilege, screen, uia
 
 MAX_EDGE_DEFAULT = 1280
 SERVER_INSTRUCTIONS = """\
@@ -28,14 +28,31 @@ These tools drive a real Windows desktop: a real mouse, a real keyboard, and \
 real screenshots of whatever the user currently has open. Everything you do \
 happens on their machine while they are watching.
 
-Call get_screen_info once before your first click so you know the coordinate \
-space, then screenshot to see the current state. Coordinates are in the pixels \
-of the images you receive, origin top-left.
+Call get_screen_info once before your first action so you know the coordinate \
+space. Coordinates are in the pixels of the images you receive, origin \
+top-left.
 
-Every action returns the resulting screen with it. Do NOT call screenshot \
-after an action - you already have the picture, and asking again doubles how \
-long the user waits for every single step. Call screenshot only to look before \
-your first action, or to re-examine something without touching anything.
+Look with find before you look with screenshot. find("Save") searches what is \
+actually on screen - the names applications publish for accessibility - and \
+hands back the controls that match, each with a handle. It costs a small \
+fraction of a screenshot, it is far quicker, and it removes the guessing: you \
+click the handle, not a coordinate you estimated off an image. Prefer \
+click(target="e3") over click(x=..., y=...) whenever a handle is available.
+
+Not every window can be read this way. Games, drawing canvases and some older \
+toolkits paint their own controls and publish nothing at all, so find comes \
+back empty - that is a real answer, not a failure, and screenshot is the right \
+tool there. Use screenshot when find finds nothing, when you need to judge \
+something visual like layout or colour, or when a result looks wrong and you \
+want to see it for yourself.
+
+Actions check their own work. When the outcome can be confirmed from what the \
+application published, you get a short note of what changed instead of an \
+image. When it cannot be confirmed you are sent the picture automatically, so \
+you are never reasoning about a step you could not see. Do NOT call screenshot \
+after an action - whichever you needed, you already have it. Pass capture=true \
+to insist on the image, or capture=false when you genuinely do not need to \
+look.
 
 When you already know the next few steps - opening a menu and picking a known \
 item, filling a form you can see - send them together with run_sequence \
@@ -86,6 +103,31 @@ def _cursor_enabled() -> bool:
 _screen = screen.Screen(max_edge=_max_edge())
 _executor = actions.Executor(_screen)
 _marker = overlay.CursorOverlayService(_screen.native_width, _screen.native_height)
+
+#: The perception layer. UIA answers "what is on screen" as text, which is both
+#: cheaper and more precise than answering it with a picture; the screenshot
+#: path below is untouched and remains the fallback for everything UIA cannot
+#: see, which is a real and permanent category rather than a transitional one.
+_uia = uia.UiaService()
+_registry = elements.Registry()
+_cache = elements.WindowCache()
+
+#: Running totals, so the decision about what to build next is made on
+#: measurements rather than argument. Reported by get_screen_info.
+_stats = {
+    "find": 0,
+    "uia_scans": 0,
+    "cache_hits": 0,
+    "verified_without_image": 0,
+    "escalated_to_image": 0,
+    "uia_ms": 0.0,
+}
+
+
+def _uia_enabled() -> bool:
+    return os.environ.get("GHOSTHAND_UIA", "1").strip().lower() not in (
+        "0", "false", "no", "off"
+    )
 
 
 def _start_marker() -> None:
@@ -176,19 +218,180 @@ def _capture_blocks(region=None, force: bool = False) -> list:
                                       format=frame.image_format)]
 
 
-def _respond(text: str, capture: bool, region=None, force: bool = False):
-    """Fuse an action's outcome with the screen it produced.
+#: capture is tri-state. "auto" sends the picture only when the structured
+#: layer could not account for what the action did; True and False keep exactly
+#: the meanings they have always had, so no existing caller changes behaviour.
+CAPTURE_AUTO = "auto"
 
-    Returning the resulting frame from the action itself is the single change
-    that most reduces how long a task takes, and none of it is the server going
-    faster: it removes an entire model round trip per step. Acting and then
-    looking used to be two calls and two rounds of inference; it is now one.
+
+def _wants_image(capture) -> bool:
+    return capture is True or (isinstance(capture, str)
+                               and capture.strip().lower() in ("1", "true", "yes"))
+
+
+def _is_auto(capture) -> bool:
+    if isinstance(capture, str):
+        return capture.strip().lower() not in ("0", "false", "no", "1", "true", "yes")
+    return capture is None
+
+
+def _respond(text: str, capture, region=None, force: bool = False,
+             structured: str = ""):
+    """Fuse an action's outcome with evidence of what it did.
+
+    Returning that evidence from the action itself is the single change that
+    most reduces how long a task takes, and none of it is the server going
+    faster: it removes an entire model round trip per step.
+
+    The evidence is now whichever kind is cheaper and sufficient. If the
+    accessibility tree can say what changed, a line of text says it for a
+    fraction of the tokens an image costs. If it cannot -- an unreadable
+    window, or a click that produced no structural change -- the picture is
+    sent exactly as before. `structured` being empty is precisely that signal.
     """
-    if not capture:
+    if capture is False or (isinstance(capture, str)
+                            and capture.strip().lower() in ("0", "false", "no")):
         return text
+
+    if _is_auto(capture) and structured and not force:
+        _stats["verified_without_image"] += 1
+        return f"{text}\n{structured}"
+
+    if _is_auto(capture):
+        _stats["escalated_to_image"] += 1
     blocks = _capture_blocks(region=region, force=force)
     merged = f"{text}\n{blocks[0]}"
     return [merged, *blocks[1:]]
+
+
+# --------------------------------------------------------------------------
+# Perception. Everything below answers "what is on screen" without a picture,
+# and every one of these degrades to a plain message rather than raising: a
+# perception aid that can fail the action it describes is worse than none.
+# --------------------------------------------------------------------------
+
+
+def _uia_ready() -> bool:
+    return _uia_enabled() and _uia.available
+
+
+def _elements_for(hwnd: int, fresh: bool = False):
+    """This window's controls, from cache when it is fresh enough."""
+    if not fresh:
+        cached = _cache.get(hwnd)
+        if cached is not None:
+            _stats["cache_hits"] += 1
+            return cached
+    found, truncated, elapsed = _uia.scan_window(hwnd)
+    _stats["uia_scans"] += 1
+    _stats["uia_ms"] += elapsed
+    if found:
+        _cache.put(hwnd, found)
+    return found
+
+
+def _visible_elements(scope: str, fresh: bool = False):
+    """Controls in scope, plus a note about where they came from."""
+    if scope.strip().lower() in ("desktop", "all"):
+        found, truncated, elapsed = _uia.scan_desktop()
+        _stats["uia_scans"] += 1
+        _stats["uia_ms"] += elapsed
+        return found, "the whole desktop", truncated
+    hwnd, title = uia.foreground_window()
+    if not hwnd:
+        return [], "no focused window", False
+    return _elements_for(hwnd, fresh=fresh), f"{title!r}", False
+
+
+def _resolve_element(token: str):
+    """A handle -> the control it names, read again right now.
+
+    Returns (element, note, error). A handle that cannot be resolved produces
+    an error and never a coordinate: the position recorded when the handle was
+    minted is exactly what must not be reused once the interface has moved on.
+    """
+    handle = _registry.get(token)
+    if handle is None:
+        return None, "", (f"No element {token!r}. Call find first; handles come "
+                          f"from it and do not survive a server restart.")
+    if not _uia_ready():
+        return None, "", _uia.unavailable_reason
+    found = _elements_for(handle.hwnd, fresh=True)
+    element, note = _registry.resolve(token, found)
+    if element is None:
+        return None, "", note
+    return element, note, ""
+
+
+def _resolve_target(token: str):
+    """A handle -> a point to click, in model coordinates."""
+    element, note, error = _resolve_element(token)
+    if element is None:
+        return None, note, error
+    x, y = _screen.to_model(*elements.centre_of(element.bbox))
+    return (x, y), note, ""
+
+
+class _Before:
+    """What the screen looked like before an action, for comparing after."""
+
+    __slots__ = ("hwnd", "title", "snapshot")
+
+    def __init__(self, hwnd: int, title: str, snapshot: dict) -> None:
+        self.hwnd = hwnd
+        self.title = title
+        self.snapshot = snapshot
+
+
+def _before_action(capture) -> _Before | None:
+    """Snapshot the focused window, but only when it could be used.
+
+    Skipped entirely unless capture is "auto" -- a caller who has already asked
+    for the image, or for nothing, must not pay for a scan whose answer is
+    going to be discarded.
+    """
+    if not _is_auto(capture) or not _uia_ready():
+        return None
+    hwnd, title = uia.foreground_window()
+    if not hwnd:
+        return None
+    found = _elements_for(hwnd)
+    if not found:
+        return None
+    return _Before(hwnd, title, elements.snapshot(found))
+
+
+def _after_action(before: _Before | None) -> str:
+    """What the action changed, as text, or "" if that cannot be established.
+
+    Returning "" is the escalation signal, and it is deliberately returned for
+    two quite different situations: a window that publishes nothing, and a
+    click that genuinely changed nothing structural. Both mean the same thing
+    to the caller -- the text cannot stand in for the picture, so send the
+    picture.
+    """
+    if before is None:
+        return ""
+    _cache.invalidate(before.hwnd)
+
+    hwnd, title = uia.foreground_window()
+    if hwnd and hwnd != before.hwnd:
+        # A new window took focus. Diffing the old one would report nothing
+        # while a dialog the model needs to know about sits on top of it.
+        _cache.invalidate(hwnd)
+        arrived = _elements_for(hwnd, fresh=True)
+        if not arrived:
+            return ""
+        listed = [e for e in arrived if e.name and e.actionable][:6]
+        names = ", ".join(repr(e.name) for e in listed)
+        detail = f" Controls: {names}." if names else ""
+        return f"Focus moved to {title!r}.{detail}"
+
+    after = _elements_for(before.hwnd, fresh=True)
+    if not after:
+        return ""
+    return elements.render_diff(
+        elements.diff(before.snapshot, elements.snapshot(after)))
 
 
 #: release_memory() costs about 4.6 ms -- 3.9 of it gc.collect() -- and over a
@@ -247,12 +450,37 @@ def get_screen_info() -> str:
         "the user restarts Claude Desktop or Claude Code as Administrator; this "
         "server cannot elevate itself."
     )
+    if not _uia_enabled():
+        perception = (" Element lookup is switched off (GHOSTHAND_UIA), so "
+                      "find is unavailable and screenshot is the only way to "
+                      "look.")
+    elif _uia.available:
+        perception = (
+            " find is available: it reads the controls applications publish "
+            "for accessibility, which is much cheaper than a screenshot and "
+            "needs no coordinate. Prefer it, and fall back to screenshot for "
+            "windows that publish nothing."
+        )
+    else:
+        perception = f" {_uia.unavailable_reason}"
+
+    measured = ""
+    if _stats["uia_scans"]:
+        average = _stats["uia_ms"] / _stats["uia_scans"]
+        measured = (
+            f" So far this session: {_stats['find']} find calls, "
+            f"{_stats['uia_scans']} scans averaging {average:.0f} ms, "
+            f"{_stats['cache_hits']} served from cache, "
+            f"{_stats['verified_without_image']} actions confirmed without an "
+            f"image, {_stats['escalated_to_image']} needing one."
+        )
+
     return (
         f"Screenshots are {_screen.model_width} x {_screen.model_height} pixels. "
         f"Use coordinates in that range, origin top-left. "
         f"(The physical display is {_screen.native_width} x "
         f"{_screen.native_height}; this server converts for you.)"
-        f"{note}"
+        f"{note}{perception}{measured}"
     )
 
 
@@ -275,6 +503,152 @@ def screenshot(region: list[int] | None = None, force: bool = False):
     if error:
         return error
     return _capture_blocks(region=box, force=force)
+
+
+@mcp.tool()
+def find(query: str, scope: str = "foreground", limit: int = 8,
+         fresh: bool = False) -> str:
+    """Find controls by name, without taking a screenshot.
+
+    This is the cheap way to look. Applications publish their controls for
+    accessibility - names, types, current values - and this reads that
+    directly, so a whole window costs a fraction of what one picture of it
+    costs and there is no coordinate to estimate.
+
+    query matches names, ids, values and control types, case-insensitively.
+    Each result comes back with a handle:
+
+        e3  [Button] 'Save' in 'Toolbar'  (412, 96)
+
+    Pass that handle straight to another tool - click(target="e3") - and the
+    right thing is clicked even if the window has moved since.
+
+    scope is "foreground" for the focused window, or "desktop" to search every
+    visible window. fresh=true re-reads instead of using the last couple of
+    seconds of cached state.
+
+    An empty result is a real answer: some windows publish nothing at all.
+    Use screenshot for those.
+    """
+    if not _uia_ready():
+        return _uia.unavailable_reason
+    _stats["find"] += 1
+
+    with _status(f"looking for {query!r}"):
+        found, where, truncated = _visible_elements(scope, fresh=fresh)
+
+    if not found:
+        return (f"Nothing readable in {where}. This window publishes no "
+                f"accessibility information - use screenshot to see it.")
+
+    matches = elements.rank(found, query, limit=max(1, min(int(limit), 25)))
+    if not matches:
+        return (f"No control matching {query!r} in {where} "
+                f"({len(found)} readable). Try a shorter query, scope="
+                f"\"desktop\", or screenshot to look directly.")
+
+    header = f"{len(matches)} match(es) in {where}:"
+    if truncated:
+        header += " (scan truncated - there may be more)"
+    return header + "\n" + elements.render_matches(
+        matches, _screen.to_model, _registry)
+
+
+@mcp.tool()
+def read(target: str) -> str:
+    """Read one control's current state, by handle, without a screenshot.
+
+    Use it to confirm a setting is what you think it is before changing it, or
+    to check the result of something you did.
+    """
+    element, note, error = _resolve_element(target)
+    if element is None:
+        return error
+    x, y = _screen.to_model(*elements.centre_of(element.bbox))
+    value = element.value if element.value else "(no value)"
+    state = "enabled" if element.enabled else "disabled"
+    prefix = f"{note} " if note else ""
+    return (f"{prefix}{target}: [{element.control_type}] {element.name!r} = "
+            f"{value}, {state}, at ({x}, {y}).")
+
+
+def _pick_from_list(element, target: str, value: str, capture, box):
+    """Open a drop-down and click the option named, like a person would.
+
+    Kept out of set_value because it is a different mechanism wearing the same
+    name: nothing here sets anything, it opens a list and clicks an item, and
+    the value changes as a consequence.
+    """
+    with _status(f"opening {element.name or target!r}"):
+        item_box, error = _uia.open_list(element.runtime_id, value)
+    if item_box is None:
+        _uia.collapse(element.runtime_id)
+        return error
+
+    x, y = _screen.to_model(*elements.centre_of(item_box))
+    text, ok = _do_click(x, y)
+    if not ok:
+        _uia.collapse(element.runtime_id)
+        return text
+
+    _cache.invalidate(element.hwnd)
+    after = _uia.read(element.runtime_id)
+    if after is None:
+        return _respond(f"Clicked {value!r} in {element.name or target!r}, but "
+                        f"it could not be read back to confirm.", capture,
+                        region=box)
+    verified = str(after.value).strip().lower() == str(value).strip().lower()
+    summary = (f"{element.name or target!r} is now {after.value!r}"
+               if verified else
+               f"Clicked {value!r} in {element.name or target!r}, but it reads "
+               f"{after.value!r}.")
+    return _respond(summary, capture, region=box,
+                    structured="verified" if verified else "")
+
+
+@mcp.tool()
+def set_value(target: str, value: str, capture=CAPTURE_AUTO,
+              region: list[int] | None = None):
+    """Set a control's value directly, for the few where clicking is impractical.
+
+    Choosing an item in a long dropdown or putting a slider on an exact number
+    takes several imprecise clicks; this does it in one step and confirms the
+    result. Everything else should be a real click - the user is watching, and
+    a marker follows your clicks so they can see what is happening.
+
+    value is text for a text box, a number for a slider, and "on" or "off" for
+    a checkbox. The control is read back afterwards and the reply says whether
+    the change actually took.
+    """
+    box, error = _parse_region(region)
+    if error:
+        return error
+
+    element, note, error = _resolve_element(target)
+    if element is None:
+        return error
+
+    if "Expand" in element.patterns:
+        # A drop-down is opened and its option clicked for real, because
+        # selecting one programmatically does not notify the application.
+        return _pick_from_list(element, target, value, capture, box)
+
+    with _status(f"setting {element.name or target!r}"):
+        ok, detail = _uia.set_value(element.runtime_id, value)
+    if not ok:
+        return detail
+
+    _cache.invalidate(element.hwnd)
+    after = _uia.read(element.runtime_id)
+    if after is None:
+        return _respond(f"{element.name or target!r} {detail}, but it could "
+                        f"not be read back to confirm.", capture, region=box)
+
+    verified = after.value == value or str(after.value).lower() == str(value).lower()
+    summary = (f"{element.name or target!r} {detail}; now {after.value!r}"
+               f"{'' if verified else ' (asked for ' + repr(value) + ')'}.")
+    return _respond(summary, capture, region=box,
+                    structured="verified" if verified else "")
 
 
 # --------------------------------------------------------------------------
@@ -373,72 +747,110 @@ def _do_wait(seconds: float = 1.0) -> tuple[str, bool]:
         return _ran(_executor.run({"action": "wait", "duration": seconds}))
 
 
-@mcp.tool()
-def click(x: int, y: int, button: str = "left", count: int = 1,
-          modifiers: str = "", capture: bool = True,
-          region: list[int] | None = None):
-    """Click at a point, in screenshot coordinates, and see the result.
+def _point_for(target, x, y, what: str):
+    """Work out where an action should happen. Returns (point, note, error).
 
-    Prefer this over keyboard shortcuts: click the visible control, open menus
-    and click their items. button is "left", "right" or "middle"; count is 1
-    for a single click, 2 to double-click, 3 to triple-click.
+    Accepts either a handle from find or a raw coordinate, and insists on
+    exactly one of them being usable.
+    """
+    if target:
+        point, note, error = _resolve_target(str(target))
+        if error:
+            return None, "", error
+        return point, note, ""
+    if x is None or y is None:
+        return None, "", (f"{what} needs either target=... from find, or both "
+                          f"x and y. find is usually the better one: it does "
+                          f"not require you to estimate a coordinate.")
+    return (int(x), int(y)), "", ""
+
+
+@mcp.tool()
+def click(x: int | None = None, y: int | None = None,
+          target: str | None = None, button: str = "left", count: int = 1,
+          modifiers: str = "", capture=CAPTURE_AUTO,
+          region: list[int] | None = None):
+    """Click a control, and get back evidence of what happened.
+
+    Prefer target, from find: click(target="e3") clicks the control that handle
+    names, wherever it currently is, with no coordinate to estimate. Fall back
+    to x and y for windows that publish nothing.
+
+    Prefer clicking over keyboard shortcuts: click the visible control, open
+    menus and click their items. button is "left", "right" or "middle"; count
+    is 1 for a single click, 2 to double-click, 3 to triple-click.
 
     modifiers holds keys down across the click, as "ctrl", "shift" or
     "ctrl+shift". Use it to add to a selection, extend a range, or open an item
     in a new tab - things a click alone cannot express.
 
-    The resulting screen comes back with the click, so do not follow this with
-    screenshot. Pass region to receive only part of it, or capture=false when
-    you genuinely do not need to look.
+    Do not follow this with screenshot. The reply already carries either a note
+    of what changed or the picture, whichever was needed.
     """
     box, error = _parse_region(region)
     if error:
         return error
-    text, ok = _do_click(x, y, button, count, modifiers)
+    point, note, error = _point_for(target, x, y, "click")
+    if error:
+        return error
+    before = _before_action(capture)
+    text, ok = _do_click(point[0], point[1], button, count, modifiers)
     if not ok:
         return text  # nothing happened, so there is nothing new to look at
-    return _respond(text, capture, region=box)
+    return _respond(f"{note} {text}".strip(), capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
-def move_mouse(x: int, y: int, capture: bool = True,
+def move_mouse(x: int | None = None, y: int | None = None,
+               target: str | None = None, capture=CAPTURE_AUTO,
                region: list[int] | None = None):
-    """Move the pointer without clicking, in screenshot coordinates.
+    """Move the pointer without clicking.
 
     Useful for revealing hover states before deciding where to click; the
-    returned screen shows the hover.
+    reply shows the hover.
     """
     box, error = _parse_region(region)
     if error:
         return error
-    text, ok = _do_move(x, y)
+    point, note, error = _point_for(target, x, y, "move_mouse")
+    if error:
+        return error
+    before = _before_action(capture)
+    text, ok = _do_move(point[0], point[1])
     if not ok:
         return text
-    return _respond(text, capture, region=box)
+    return _respond(f"{note} {text}".strip(), capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
 def drag(from_x: int, from_y: int, to_x: int, to_y: int, modifiers: str = "",
-         capture: bool = True, region: list[int] | None = None):
+         capture=CAPTURE_AUTO, region: list[int] | None = None):
     """Press at one point, drag to another, release, and see the result.
 
     For selecting text, moving windows, and dragging sliders. modifiers holds
     keys down for the whole drag, as "ctrl" or "shift".
+
+    To put a slider on an exact value, set_value is more precise than a drag.
     """
     box, error = _parse_region(region)
     if error:
         return error
+    before = _before_action(capture)
     text, ok = _do_drag(from_x, from_y, to_x, to_y, modifiers)
     if not ok:
         return text
-    return _respond(text, capture, region=box)
+    return _respond(text, capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
-def scroll(x: int, y: int, direction: str = "down", amount: int = 3,
-           modifiers: str = "", capture: bool = True,
+def scroll(x: int | None = None, y: int | None = None,
+           target: str | None = None, direction: str = "down", amount: int = 3,
+           modifiers: str = "", capture=CAPTURE_AUTO,
            region: list[int] | None = None):
-    """Scroll the surface under a point and see the result.
+    """Scroll the surface under a point, or under a control from find.
 
     direction is "up", "down", "left" or "right". modifiers holds keys down
     across the scroll - "ctrl" zooms in most applications.
@@ -446,31 +858,51 @@ def scroll(x: int, y: int, direction: str = "down", amount: int = 3,
     box, error = _parse_region(region)
     if error:
         return error
-    text, ok = _do_scroll(x, y, direction, amount, modifiers)
+    point, note, error = _point_for(target, x, y, "scroll")
+    if error:
+        return error
+    before = _before_action(capture)
+    text, ok = _do_scroll(point[0], point[1], direction, amount, modifiers)
     if not ok:
         return text
-    return _respond(text, capture, region=box)
+    return _respond(f"{note} {text}".strip(), capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
-def type_text(text: str, capture: bool = True,
+def type_text(text: str, target: str | None = None, capture=CAPTURE_AUTO,
               region: list[int] | None = None):
-    """Type text into whatever currently has focus, and see the result.
+    """Type text, into the focused field or into one you name.
 
-    Click into the field first. This types literal characters; use press_key
-    for Enter, Tab and shortcuts.
+    Passing target clicks that field first and then types, which is the whole
+    interaction in one call. Without it, this types wherever focus already is,
+    so click into the field first.
+
+    This types literal characters; use press_key for Enter, Tab and shortcuts.
     """
     box, error = _parse_region(region)
     if error:
         return error
+
+    note = ""
+    before = _before_action(capture)
+    if target:
+        point, note, error = _resolve_target(str(target))
+        if error:
+            return error
+        clicked, ok = _do_click(point[0], point[1])
+        if not ok:
+            return clicked
+
     message, ok = _do_type(text)
     if not ok:
         return message
-    return _respond(message, capture, region=box)
+    return _respond(f"{note} {message}".strip(), capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
-def press_key(combo: str, capture: bool = True,
+def press_key(combo: str, capture=CAPTURE_AUTO,
               region: list[int] | None = None):
     """Press a key or a combination, such as "Return", "ctrl+s", "alt+F4".
 
@@ -480,16 +912,18 @@ def press_key(combo: str, capture: bool = True,
     box, error = _parse_region(region)
     if error:
         return error
+    before = _before_action(capture)
     message, ok = _do_key(combo)
     if not ok:
         return message
-    return _respond(message, capture, region=box)
+    return _respond(message, capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
-def wait(seconds: float = 1.0, capture: bool = True,
+def wait(seconds: float = 1.0, capture=CAPTURE_AUTO,
          region: list[int] | None = None):
-    """Pause, capped at 5 seconds, then show what is on screen.
+    """Pause, capped at 5 seconds, then report what is on screen.
 
     Use after launching an application, so what comes back is the app rather
     than a loading spinner.
@@ -497,10 +931,12 @@ def wait(seconds: float = 1.0, capture: bool = True,
     box, error = _parse_region(region)
     if error:
         return error
+    before = _before_action(capture)
     message, ok = _do_wait(seconds)
     if not ok:
         return message
-    return _respond(message, capture, region=box)
+    return _respond(message, capture, region=box,
+                    structured=_after_action(before))
 
 
 @mcp.tool()
@@ -522,7 +958,7 @@ def finish() -> str:
 
 
 @mcp.tool()
-def run_sequence(steps: list[dict], capture: bool = True,
+def run_sequence(steps: list[dict], capture=CAPTURE_AUTO,
                  region: list[int] | None = None):
     """Run several actions in order, and see the screen once at the end.
 
@@ -532,6 +968,7 @@ def run_sequence(steps: list[dict], capture: bool = True,
 
     Each step is an object with "action" and that action's arguments:
 
+        {"action": "click", "target": "e3"}
         {"action": "click", "x": 480, "y": 300}
         {"action": "click", "x": 12, "y": 40, "button": "right"}
         {"action": "double_click", "x": 90, "y": 120}
@@ -561,6 +998,7 @@ def run_sequence(steps: list[dict], capture: bool = True,
 
     log: list[str] = []
     failed = False
+    before = _before_action(capture)
     for index, step in enumerate(steps, start=1):
         if not isinstance(step, dict):
             log.append(f"{index}. not an object: {step!r}")
@@ -580,19 +1018,35 @@ def run_sequence(steps: list[dict], capture: bool = True,
                     button = "right"
                 elif name == "middle_click":
                     button = "middle"
-                text, ok = _do_click(int(step["x"]), int(step["y"]), button,
-                                     count, step.get("modifiers", ""))
+                point, note, error = _point_for(
+                    step.get("target"), step.get("x"), step.get("y"), name)
+                if error:
+                    text, ok = error, False
+                else:
+                    text, ok = _do_click(point[0], point[1], button, count,
+                                         step.get("modifiers", ""))
+                    text = f"{note} {text}".strip()
             elif name == "move_mouse":
-                text, ok = _do_move(int(step["x"]), int(step["y"]))
+                point, note, error = _point_for(
+                    step.get("target"), step.get("x"), step.get("y"), name)
+                if error:
+                    text, ok = error, False
+                else:
+                    text, ok = _do_move(point[0], point[1])
             elif name == "drag":
                 text, ok = _do_drag(int(step["from_x"]), int(step["from_y"]),
                                     int(step["to_x"]), int(step["to_y"]),
                                     step.get("modifiers", ""))
             elif name == "scroll":
-                text, ok = _do_scroll(int(step["x"]), int(step["y"]),
-                                      step.get("direction", "down"),
-                                      int(step.get("amount", 3)),
-                                      step.get("modifiers", ""))
+                point, note, error = _point_for(
+                    step.get("target"), step.get("x"), step.get("y"), name)
+                if error:
+                    text, ok = error, False
+                else:
+                    text, ok = _do_scroll(point[0], point[1],
+                                          step.get("direction", "down"),
+                                          int(step.get("amount", 3)),
+                                          step.get("modifiers", ""))
             elif name == "type_text":
                 text, ok = _do_type(str(step.get("text", "")))
             elif name == "press_key":
@@ -612,14 +1066,21 @@ def run_sequence(steps: list[dict], capture: bool = True,
     done = len(log) - (1 if failed else 0)
     header = (f"Ran {done} of {len(steps)} steps; stopped at step {len(log)}."
               if failed else f"Ran all {len(steps)} steps.")
-    return _respond(header + "\n" + "\n".join(log), capture, region=box)
+    # A batch that failed part-way is exactly when the picture is worth having:
+    # the model has to work out where it actually ended up.
+    structured = "" if failed else _after_action(before)
+    return _respond(header + "\n" + "\n".join(log), capture, region=box,
+                    structured=structured)
 
 
 def main() -> None:
     screen.enable_dpi_awareness()
     _start_marker()
+    if _uia_enabled():
+        _uia.start()
     try:
         mcp.run(transport="stdio")
     finally:
         _marker.stop()
+        _uia.stop()
 

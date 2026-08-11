@@ -23,6 +23,10 @@ dependencies = ["mcp", "mss", "pyautogui", "pillow"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+#: The element layer is optional on purpose. Without comtypes the server starts,
+#: registers every tool, and behaves exactly as it did before it existed -- find
+#: reports itself unavailable and everything falls back to screenshots.
+uia = ["comtypes"]
 
 [project.scripts]
 ghosthand = "ghosthand.server:main"

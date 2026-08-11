@@ -471,7 +471,11 @@ def test_a_sequence_step_missing_arguments_stops_it(rig):
         {"action": "type_text", "text": "no"},
     ], capture=False)
     assert executor.calls == []
-    assert "bad arguments" in result
+    # The complaint names what was missing and points at find, because a click
+    # with no location is now much more likely to mean "I meant to pass a
+    # handle" than "I mistyped a coordinate".
+    assert "target" in result and "x and y" in result
+    assert "stopped at step 1" in result
 
 
 def test_a_sequence_maps_the_click_shorthands(rig):
@@ -621,3 +625,241 @@ def test_instructions_tell_the_model_to_finish():
     the whole mechanism."""
     text = server.SERVER_INSTRUCTIONS.lower()
     assert "call finish" in text
+
+
+# ------------------------------------------------- the element layer
+#
+# UIA itself needs a desktop and a COM apartment, so it is faked here. What
+# these cover is the wiring: that a handle becomes the right click, that an
+# unresolvable handle becomes nothing at all, and that the screenshot still
+# arrives whenever the cheaper answer cannot be trusted.
+
+
+class FakeUia:
+    def __init__(self, elements_by_window=None, available=True):
+        self.available = available
+        self.unavailable_reason = "UI Automation is unavailable. Use screenshot."
+        self._windows = elements_by_window or {}
+        self.scans = 0
+        self.set_calls = []
+
+    def scan_window(self, hwnd):
+        self.scans += 1
+        return list(self._windows.get(hwnd, [])), False, 5.0
+
+    def scan_desktop(self):
+        self.scans += 1
+        every = [e for group in self._windows.values() for e in group]
+        return every, False, 9.0
+
+    def set_value(self, runtime_id, value):
+        self.set_calls.append((runtime_id, value))
+        return True, f"set to {value!r}"
+
+    def read(self, runtime_id):
+        for group in self._windows.values():
+            for element in group:
+                if element.runtime_id == runtime_id:
+                    return element
+        return None
+
+
+def _element(name="Save", runtime_id=(1, 1), bbox=(100, 200, 140, 240),
+             hwnd=1, value="", patterns=("Invoke",)):
+    from ghosthand import elements as el
+
+    return el.Element(
+        runtime_id=runtime_id, name=name, control_type="Button",
+        automation_id="", value=value, enabled=True, bbox=bbox,
+        patterns=frozenset(patterns), parent_name="Toolbar", depth=1, hwnd=hwnd)
+
+
+@pytest.fixture
+def uia_rig(rig, monkeypatch):
+    """A server whose perception layer is fake but whose wiring is real."""
+    from ghosthand import elements as el
+
+    executor, marker = rig
+    fake = FakeUia({1: [_element()]})
+    monkeypatch.setattr(server, "_uia", fake)
+    monkeypatch.setattr(server, "_registry", el.Registry())
+    monkeypatch.setattr(server, "_cache", el.WindowCache(clock=lambda: 0.0))
+    monkeypatch.setattr(server.uia, "foreground_window", lambda: (1, "Target"))
+    monkeypatch.setattr(server, "_capture_blocks",
+                        lambda region=None, force=False: ["IMAGE-NOTE", "IMAGE"])
+    return executor, marker, fake
+
+
+def test_find_lists_matches_with_handles(uia_rig):
+    _, _, _ = uia_rig
+    text = _fn(server.find)("Save")
+    assert "e1" in text and "Save" in text
+
+
+def test_find_reports_unavailability_instead_of_failing(rig, monkeypatch):
+    """The whole degraded path: no comtypes, no COM, server still works."""
+    monkeypatch.setattr(server, "_uia", FakeUia(available=False))
+    text = _fn(server.find)("Save")
+    assert "screenshot" in text.lower()
+
+
+def test_find_says_so_when_a_window_publishes_nothing(uia_rig, monkeypatch):
+    """Tk applications really do expose nothing; that is an answer, not a bug."""
+    _, _, fake = uia_rig
+    monkeypatch.setattr(server.uia, "foreground_window", lambda: (99, "Tk app"))
+    text = _fn(server.find)("anything")
+    assert "screenshot" in text.lower()
+
+
+def test_find_reports_no_match_separately_from_no_window(uia_rig):
+    text = _fn(server.find)("Nonexistent")
+    assert "no control matching" in text.lower()
+
+
+def test_clicking_a_handle_clicks_its_centre(uia_rig):
+    executor, _, _ = uia_rig
+    _fn(server.find)("Save")
+    executor.calls.clear()
+    _fn(server.click)(target="e1", capture=False)
+    # Element centre is (120, 220) physical; the tool works in model space.
+    expected = list(server._screen.to_model(120, 220))
+    assert executor.calls[0]["coordinate"] == expected
+
+
+def test_a_stale_handle_clicks_nothing_at_all(uia_rig, monkeypatch):
+    """The failure mode this design exists to prevent, at the server boundary."""
+    executor, _, fake = uia_rig
+    _fn(server.find)("Save")
+    executor.calls.clear()
+    fake._windows[1] = []  # the control has gone
+
+    result = _fn(server.click)(target="e1", capture=False)
+
+    assert executor.calls == []
+    assert "find" in result.lower()
+
+
+def test_a_click_with_neither_target_nor_coordinates_is_refused(uia_rig):
+    executor, _, _ = uia_rig
+    result = _fn(server.click)(capture=False)
+    assert executor.calls == []
+    assert "target" in result
+
+
+def test_coordinates_still_work_when_no_handle_is_given(uia_rig):
+    executor, _, _ = uia_rig
+    _fn(server.click)(7, 9, capture=False)
+    assert executor.calls[0]["coordinate"] == [7, 9]
+
+
+def test_a_confirmed_action_comes_back_without_an_image(uia_rig):
+    """The saving. Text instead of a picture whenever text is enough."""
+    _, _, fake = uia_rig
+    changed = _element(value="125%")
+    calls = {"n": 0}
+
+    def scan(hwnd):
+        calls["n"] += 1
+        # first read is "before", every later one is "after"
+        return ([_element()] if calls["n"] == 1 else [changed]), False, 5.0
+
+    fake.scan_window = scan
+    result = _fn(server.click)(5, 5)
+    assert isinstance(result, str)
+    assert "125%" in result
+
+
+def test_an_unconfirmable_action_still_sends_the_image(uia_rig):
+    """Nothing changed structurally, so the text cannot stand in for the picture."""
+    result = _fn(server.click)(5, 5)
+    assert isinstance(result, list)
+    assert "IMAGE" in result
+
+
+def test_a_window_that_publishes_nothing_always_gets_the_image(uia_rig, monkeypatch):
+    monkeypatch.setattr(server.uia, "foreground_window", lambda: (99, "Tk app"))
+    result = _fn(server.click)(5, 5)
+    assert isinstance(result, list)
+
+
+def test_capture_true_still_forces_the_image(uia_rig):
+    """Backwards compatibility: the old explicit values must not change meaning."""
+    _, _, fake = uia_rig
+    fake.scan_window = lambda hwnd: ([_element(value="changed")], False, 1.0)
+    result = _fn(server.click)(5, 5, capture=True)
+    assert isinstance(result, list)
+
+
+def test_capture_false_still_returns_bare_text(uia_rig):
+    result = _fn(server.click)(5, 5, capture=False)
+    assert isinstance(result, str)
+    assert "IMAGE" not in result
+
+
+def test_a_new_window_taking_focus_is_reported(uia_rig, monkeypatch):
+    """A dialog opening would be invisible to a same-window diff."""
+    _, _, fake = uia_rig
+    fake._windows[2] = [_element("OK", runtime_id=(2, 2), hwnd=2)]
+    focus = {"hwnd": 1}
+    monkeypatch.setattr(server.uia, "foreground_window",
+                        lambda: (focus["hwnd"], "Dialog" if focus["hwnd"] == 2
+                                 else "Target"))
+
+    def act(*a, **k):
+        focus["hwnd"] = 2
+        return "clicked", True
+
+    monkeypatch.setattr(server, "_do_click", act)
+    result = _fn(server.click)(5, 5)
+    assert isinstance(result, str)
+    assert "Focus moved" in result and "OK" in result
+
+
+def test_reading_a_handle_describes_it_without_a_screenshot(uia_rig):
+    _fn(server.find)("Save")
+    text = _fn(server.read)("e1")
+    assert "Save" in text
+
+
+def test_setting_a_value_verifies_it(uia_rig):
+    _, _, fake = uia_rig
+    _fn(server.find)("Save")
+    fake._windows[1] = [_element(value="125%")]
+    result = _fn(server.set_value)("e1", "125%", capture=False)
+    assert fake.set_calls[0][1] == "125%"
+    assert "125%" in result
+
+
+def test_typing_into_a_handle_clicks_it_first(uia_rig):
+    executor, _, _ = uia_rig
+    _fn(server.find)("Save")
+    executor.calls.clear()
+    _fn(server.type_text)("hello", target="e1", capture=False)
+    assert executor.calls[0]["action"] == "left_click"
+    assert executor.calls[1]["action"] == "type"
+
+
+def test_a_sequence_can_use_handles(uia_rig):
+    executor, _, _ = uia_rig
+    _fn(server.find)("Save")
+    executor.calls.clear()
+    _fn(server.run_sequence)([{"action": "click", "target": "e1"}], capture=False)
+    expected = list(server._screen.to_model(120, 220))
+    assert executor.calls[0]["coordinate"] == expected
+
+
+def test_a_sequence_with_a_bad_handle_stops_before_acting(uia_rig):
+    executor, _, _ = uia_rig
+    result = _fn(server.run_sequence)([
+        {"action": "click", "target": "e404"},
+        {"action": "type_text", "text": "no"},
+    ], capture=False)
+    assert executor.calls == []
+    assert "stopped at step 1" in result
+
+
+def test_instructions_send_the_model_to_find_before_screenshot():
+    """SERVER_INSTRUCTIONS is a product surface; this is the behaviour change."""
+    text = server.SERVER_INSTRUCTIONS.lower()
+    assert "find" in text
+    assert "look with find before you look with screenshot" in text

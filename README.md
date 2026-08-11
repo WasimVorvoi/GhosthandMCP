@@ -23,8 +23,13 @@ Claude cannot see that marker — it is excluded from the screenshots.
 ```powershell
 git clone https://github.com/<you>/GhosthandMCP.git
 cd GhosthandMCP
-python -m pip install -e .
+python -m pip install -e ".[uia]"
 ```
+
+The `[uia]` extra installs `comtypes`, which `find` needs to read controls without
+screenshots. Plain `pip install -e .` also works — the server starts and every tool is
+registered, `find` simply reports itself unavailable and everything falls back to
+screenshots.
 
 The `-e` install matters: it puts `ghosthand` on your Python path so your MCP
 client can launch it from any directory. Without it the client starts the
@@ -78,21 +83,46 @@ Your client asks you to approve each tool call the first time.
 | Tool | What it does |
 |---|---|
 | `get_screen_info` | Reports the coordinate space Claude should use |
+| `find` | Finds controls by name, without a screenshot; returns handles |
+| `read` | Reads one control's current value |
+| `set_value` | Sets a value directly — drop-downs, sliders, checkboxes |
 | `screenshot` | Captures the screen, or a region of it |
-| `click` | Clicks a point — left, right or middle; single, double or triple; optional held modifiers |
+| `click` | Clicks a control by handle, or a point — left, right or middle; single, double or triple; optional held modifiers |
 | `move_mouse` | Moves the pointer without clicking |
 | `drag` | Presses, drags, releases; optional held modifiers |
 | `scroll` | Scrolls under a point — up, down, left or right |
-| `type_text` | Enters text into whatever has focus |
+| `type_text` | Enters text into a named field, or whatever has focus |
 | `press_key` | Presses a key or combination |
 | `wait` | Pauses, capped at 5 seconds |
 | `finish` | Clears the on-screen badge when the task is done |
 | `run_sequence` | Runs up to 12 predictable actions in one call |
 
-**Every action returns the screen it produced.** Claude does not need to follow a click
-with a screenshot, which removes a whole model round trip per step — and the round
-trip, not the click, is what you actually wait for. On a real Control Panel task that
-took this server's share of the work from 28 calls down to 14.
+**Looking does not have to mean taking a picture.** `find("Save")` reads the controls
+applications already publish for accessibility and returns them as text with handles:
+
+```
+e1  [Button] 'Save' in 'Toolbar'  (412, 96)
+```
+
+Claude then clicks the handle — `click(target="e1")` — instead of estimating a coordinate
+off an image. Measured on this machine, a cold scan of Control Panel costs **22 ms and a
+few hundred bytes**, against **66 ms and 240 KB** for the screenshot it replaces, and it
+removes misclicks caused by misreading a picture.
+
+It still moves the real mouse and still shows you the marker. Ghosthand could invoke
+controls invisibly through the same interface and chose not to: a run you cannot see
+happening is not what this is for.
+
+Some windows publish nothing — games, drawing canvases, and older toolkits paint their own
+controls. `find` says so, and Claude falls back to screenshots. That path is not going
+away.
+
+**Every action returns evidence of what it did.** If the change can be confirmed from the
+accessibility tree you get a line of text; if it cannot, you get the picture automatically.
+Either way Claude does not need to follow a click with a screenshot, which removes a whole
+model round trip per step — and the round trip, not the click, is what you actually wait
+for. On a real Control Panel task that took this server's share of the work from 28 calls
+down to 14.
 
 Two ways to make each call cheaper still:
 
@@ -158,6 +188,7 @@ Environment variables, set in your client's MCP config:
 |---|---|---|
 | `GHOSTHAND_MAX_EDGE` | `1280` | Long edge of screenshots sent to Claude. Lower is faster and lighter on context; higher reads small text better. Capped at 2576. |
 | `GHOSTHAND_CURSOR` | `1` | Set `0` to turn off the on-screen marker. |
+| `GHOSTHAND_UIA` | `1` | Set `0` to turn off element lookup, so `find` is unavailable and everything uses screenshots. |
 
 Example:
 
@@ -198,6 +229,11 @@ control that stops software approving its own elevation.
 ## Known limitations
 
 - **Primary monitor only.**
+- **`find` only sees what an application publishes.** Games, drawing canvases and some
+  older toolkits implement no accessibility at all and are invisible to it; screenshots
+  still work everywhere.
+- **Inspecting Chrome with `find` switches Chrome into full accessibility mode**, which
+  has a small ongoing cost to Chrome's own performance for as long as it stays on.
 - **The marker turns itself off if it cannot be hidden from screen capture.**
   A marker Claude could see would put a cursor in every screenshot that is not
   really on your desktop, which is worse than no marker.
