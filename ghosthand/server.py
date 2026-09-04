@@ -7,7 +7,8 @@ there is no API spend at all.
 There is also no agent loop here. Each tool call is a discrete action that the
 client has already approved. The client is the safety gate; this server ships
 no confirmation layer of its own. `pyautogui`'s failsafe remains enabled, so
-slamming the pointer into the top-left corner still raises mid-action.
+slamming the pointer into any screen corner still aborts mid-action -- all four
+are armed, and a pointer already resting in one aborts before anything moves.
 """
 
 from __future__ import annotations

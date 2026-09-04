@@ -361,3 +361,72 @@ def test_drag_is_guarded_at_the_point_the_button_goes_down():
     ex.run({"action": "left_click_drag", "start_coordinate": [100, 100],
             "coordinate": [900, 900]})
     assert seen == [ex.screen.to_screen(100, 100)]
+
+
+class FailSafeException(Exception):
+    """Carries pyautogui's exception name, which is how actions identifies it.
+
+    The real class cannot be used here: the backend is injected precisely so the
+    suite never imports pyautogui, and a test that needed it would be a test
+    that needed a desktop.
+    """
+
+
+class RaisingBackend(FakeBackend):
+    """Fails every call with a chosen exception."""
+
+    def __init__(self, exc):
+        super().__init__()
+        self._exc = exc
+
+    def __getattr__(self, name):
+        def raiser(*args, **kwargs):
+            raise self._exc
+        return raiser
+
+
+def test_is_failsafe_identifies_the_abort_by_name():
+    assert actions.is_failsafe(FailSafeException("corner"))
+    assert not actions.is_failsafe(RuntimeError("boom"))
+
+
+def test_failsafe_names_all_four_corners_not_just_the_top_left():
+    # The README and the server docstring both used to say top-left. Measured,
+    # pyautogui arms every corner, and the bottom-right one is where a real
+    # user parks the mouse.
+    message = actions.explain_failsafe().lower()
+    assert "four" in message
+    # Naming top-left is right, but only to correct it -- a message that named
+    # it alone would repeat the bug the README shipped.
+    assert "not just" in message
+    assert "move the pointer" in message
+
+
+def test_failsafe_corner_returns_a_readable_message_not_a_traceback():
+    executor = actions.Executor(
+        FakeScreen(), backend=RaisingBackend(FailSafeException("corner"))
+    )
+    result = executor.run({"action": "left_click", "coordinate": [10, 10]})
+    assert "corner" in result.lower()
+
+
+def test_failsafe_is_reported_for_keystrokes_too():
+    executor = actions.Executor(
+        FakeScreen(), backend=RaisingBackend(FailSafeException("corner"))
+    )
+    result = executor.run({"action": "key", "text": "ctrl+s"})
+    assert "corner" in result.lower()
+
+
+def test_other_backend_failures_still_propagate():
+    executor = actions.Executor(
+        FakeScreen(), backend=RaisingBackend(RuntimeError("boom"))
+    )
+    with pytest.raises(RuntimeError):
+        executor.run({"action": "left_click", "coordinate": [10, 10]})
+
+
+def test_unsupported_action_still_raises():
+    executor = actions.Executor(FakeScreen(), backend=FakeBackend())
+    with pytest.raises(ValueError):
+        executor.run({"action": "teleport"})

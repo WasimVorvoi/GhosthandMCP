@@ -20,3 +20,8 @@ docs/
 # desktop. Never part of the project, and easy to sweep into a commit by
 # accident.
 StressTest/
+
+# Session handoff notes. Local working record, like docs/ above: it carries
+# machine-specific findings and unfixed-bug detail that is not a published
+# document, and it is one `git add -A` away from being one.
+HANDOFF.md

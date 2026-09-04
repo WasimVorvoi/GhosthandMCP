@@ -15,28 +15,26 @@ Claude cannot see that marker — it is excluded from the screenshots.
 ## Requirements
 
 - Windows 10 (2004 or later) or Windows 11
-- Python 3.13
+- Python 3.10 or later
 - Claude Desktop or Claude Code, signed in
 
 ## Install
 
 ```powershell
-git clone https://github.com/<you>/GhosthandMCP.git
-cd GhosthandMCP
-python -m pip install -e ".[uia]"
+python -m pip install ghosthand
 ```
 
-The `[uia]` extra installs `comtypes`, which `find` needs to read controls without
-screenshots. Plain `pip install -e .` also works — the server starts and every tool is
-registered, `find` simply reports itself unavailable and everything falls back to
-screenshots.
+That is the whole install. It puts a `ghosthand` command on your PATH, which is
+what your MCP client launches — so there is no clone to keep, and no working
+directory to get right.
 
-The `-e` install matters: it puts `ghosthand` on your Python path so your MCP
-client can launch it from any directory. Without it the client starts the
-server, the import fails, and it connects while exposing **zero tools** — which
-looks like a broken server rather than a missing install.
+`comtypes` comes with it. That is what `find` uses to read controls without
+taking a screenshot, and it is the main reason to prefer this server over one
+that reads pixels. If it is ever missing the server still starts and still
+registers every tool; `find` reports itself unavailable and everything falls
+back to screenshots.
 
-Edits to the source take effect straight away; it is not a copy.
+To work on the source instead, see [Development](#development).
 
 ## Connect it
 
@@ -174,8 +172,15 @@ Claude cannot see either of them — both are excluded from screenshots.
 **Your client is the safety gate.** It asks before each tool call, and denying
 one stops that action.
 
-The one thing that works mid-action: **slam the pointer into the top-left
-corner of the screen.** `pyautogui`'s failsafe raises and the action aborts.
+The one thing that works mid-action: **slam the pointer into any corner of the
+screen.** `pyautogui`'s failsafe aborts the action. All four corners are armed,
+not just the top-left.
+
+That cuts both ways, so it is worth knowing before your first run: the check
+happens *before* the pointer moves, so a mouse already parked in a corner —
+bottom-right, by the clock, is where most people leave one — aborts every
+action without anything having travelled anywhere. Ghosthand says so in as many
+words when it happens. Move the mouse off the corner and carry on.
 
 Be aware that enabling "always allow" for these tools removes the per-call
 prompt, and nothing in this server will stop a sequence once it starts.
@@ -246,8 +251,18 @@ control that stops software approving its own elevation.
 ## Development
 
 ```powershell
+git clone https://github.com/WasimVorvoi/GhosthandMCP.git
+cd GhosthandMCP
+python -m pip install -e ".[dev]"
 python -m pytest -v
 ```
+
+The `-e` install matters for the same reason the plain install does: it puts
+`ghosthand` on your Python path so your MCP client can launch it from any
+directory. Without it the client starts the server, the import fails, and it
+connects while exposing **zero tools** — which looks like a broken server
+rather than a missing install. Edits to the source then take effect straight
+away; it is not a copy.
 
 None of the tests require a display; the on-screen marker and the live MCP
 handshake are verified manually.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghosthand"
-version = "0.1.0"
+version = "0.2.0"
 description = "An MCP server for controlling a Windows desktop - screenshot, mouse and keyboard."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,14 +19,23 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Desktop Environment",
 ]
-dependencies = ["mcp", "mss", "pyautogui", "pillow"]
+dependencies = ["mcp", "mss", "pyautogui", "pillow", "comtypes"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
-#: The element layer is optional on purpose. Without comtypes the server starts,
-#: registers every tool, and behaves exactly as it did before it existed -- find
-#: reports itself unavailable and everything falls back to screenshots.
+#: Kept so that `pip install "ghosthand[uia]"` -- which every previous README
+#: and every existing install command uses -- keeps working. comtypes is now a
+#: plain dependency: `find` is the reason to prefer this server over reading
+#: pixels, and shipping it off by default meant a normal install silently got
+#: the degraded path. The graceful fallback is unchanged and still in the code:
+#: without comtypes the server starts, registers every tool, and reports `find`
+#: as unavailable rather than failing.
 uia = ["comtypes"]
+
+[project.urls]
+Homepage = "https://github.com/WasimVorvoi/GhosthandMCP"
+Repository = "https://github.com/WasimVorvoi/GhosthandMCP"
+Issues = "https://github.com/WasimVorvoi/GhosthandMCP/issues"
 
 [project.scripts]
 ghosthand = "ghosthand.server:main"

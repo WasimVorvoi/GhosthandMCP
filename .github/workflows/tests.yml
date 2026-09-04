@@ -1,0 +1,53 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    # Windows only, by nature: this server drives a Windows desktop and is built
+    # on ctypes calls into user32/kernel32 that do not exist elsewhere.
+    #
+    # The runner has no interactive desktop, which is exactly why the suite is
+    # written to need none -- the tricky logic lives in pure functions and every
+    # backend is injected. If a test ever fails here but passes locally, it has
+    # grown a dependency on a real display and that is the bug.
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The full range pyproject claims. 3.10 is here to keep that claim
+        # honest rather than aspirational.
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+
+      - name: Verify the install the way a client sees it
+        # The documented failure is an import error at launch: the client starts
+        # the server, the import fails, and it connects while exposing zero
+        # tools -- which reads as broken rather than as a packaging mistake.
+        #
+        # Never *run* the console script here. main() ignores argv and goes
+        # straight to mcp.run(transport="stdio"), so `ghosthand --help` does not
+        # print help; it blocks on stdin until the job times out.
+        run: |
+          if (-not (Get-Command ghosthand -ErrorAction SilentlyContinue)) {
+            throw "the ghosthand console script is not on PATH"
+          }
+          python -c "import ghosthand.server"
+        shell: pwsh
+
+      - name: Tests
+        run: python -m pytest -q

@@ -2,4 +2,5 @@ mcp
 mss
 pyautogui
 pillow
+comtypes
 pytest

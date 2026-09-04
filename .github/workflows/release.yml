@@ -1,0 +1,41 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  pypi:
+    # The wheel is pure Python, so it builds anywhere -- the build backend only
+    # reads pyproject.toml and never imports the package. Linux is the cheaper
+    # runner for that.
+    runs-on: ubuntu-latest
+    # No `environment:` on purpose. Trusted publishing works without one, and an
+    # environment name here must match the one configured on PyPI exactly or the
+    # upload is rejected -- one more thing to get right for no benefit yet. Add
+    # it later if you want a manual approval gate before a release goes out.
+    permissions:
+      # Trusted publishing: PyPI verifies this workflow's identity directly, so
+      # there is no API token to mint, paste or rotate. Configure it once at
+      # https://pypi.org/manage/project/ghosthand/settings/publishing/
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      - name: Check metadata renders on PyPI
+        run: |
+          python -m pip install --upgrade twine
+          python -m twine check dist/*
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

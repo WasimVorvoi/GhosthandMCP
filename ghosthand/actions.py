@@ -40,6 +40,33 @@ TYPE_FALLBACK_INTERVAL = 0.05
 #: prevent, so the figure that was always in effect is now stated outright.
 PASTE_SETTLE_SECONDS = 0.20
 
+#: pyautogui's failsafe arms **all four** screen corners, not the top-left one
+#: alone -- FAILSAFE_POINTS is [(0,0), (0,h-1), (w-1,0), (w-1,h-1)]. The check
+#: runs before the pointer moves, so a mouse already parked in a corner aborts
+#: every action without anything having travelled anywhere. Bottom-right, next
+#: to the clock, is where people actually rest a mouse, which is how this
+#: reached a user as an unhandled traceback on a tool that was working fine.
+FAILSAFE_EXCEPTION_NAME = "FailSafeException"
+
+
+def is_failsafe(exc: BaseException) -> bool:
+    """True for pyautogui's failsafe abort, identified without importing it.
+
+    The backend is injected so the suite never needs pyautogui or a desktop;
+    comparing against the real class here would undo that. The name is the
+    stable part of the contract.
+    """
+    return type(exc).__name__ == FAILSAFE_EXCEPTION_NAME
+
+
+def explain_failsafe() -> str:
+    """What a failsafe abort should say instead of showing a stack trace."""
+    return (
+        "Aborted before acting: the pointer is resting in a screen corner, "
+        "which triggers pyautogui's failsafe. All four corners abort, not just "
+        "the top-left. Move the pointer away from the corner and try again."
+    )
+
 # The corner watcher in safety.py polls the global cursor and cannot tell the
 # user's panic-slam from a click the agent just issued -- and screen.to_screen
 # clamps out-of-range model coordinates to exactly (0, 0), which is a corner.
@@ -211,6 +238,20 @@ class Executor:
         return describe(tool_input)
 
     def run(self, tool_input: dict) -> str:
+        """Perform one action, reporting a failsafe abort rather than raising.
+
+        Only the failsafe is translated. Every other failure still propagates:
+        a bug that reads as a returned string is a bug the client cannot tell
+        from a successful action.
+        """
+        try:
+            return self._run(tool_input)
+        except Exception as exc:
+            if is_failsafe(exc):
+                return explain_failsafe()
+            raise
+
+    def _run(self, tool_input: dict) -> str:
         action = tool_input.get("action", "")
 
         if action == "screenshot":

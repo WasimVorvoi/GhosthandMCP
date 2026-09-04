@@ -11,7 +11,10 @@ The single most important structural fact: **this process never calls a model.**
 client (Claude Desktop / Claude Code) runs inference under the user's own subscription
 and calls these tools locally, so there is no API spend. There is also **no agent loop
 and no safety layer here** — the client is the only gate. Only `pyautogui.FAILSAFE`
-(top-left corner slam) aborts mid-action.
+(a corner slam) aborts mid-action, and **all four corners** are armed, not the top-left
+alone. The check runs before the pointer moves, so a mouse already parked in a corner
+aborts every action; `actions.explain_failsafe` turns that into a sentence rather than
+the raw traceback it used to be.
 
 **`run_sequence` is the one deliberate exception to "one call, one action."** It runs up
 to `MAX_SEQUENCE_STEPS` (12) actions under a single client approval, which is a real
@@ -33,7 +36,7 @@ computer control and nothing else.
 ```powershell
 python -m pip install -e .        # required — see below
 python -m pip install -e ".[uia]" # adds comtypes, which `find` needs
-python -m pytest -v               # full suite (239 tests, no display needed)
+python -m pytest -v               # full suite (245 tests, no display needed)
 python -m pytest tests/test_screen.py -v
 python -m pytest tests/test_screen.py::test_annotate_passes_through_when_no_point -v
 python -m pytest -k clipboard -v
@@ -115,10 +118,12 @@ is never told — the same "reported success, nothing happened" shape as UIPI, b
 route. `server._pick_from_list` therefore expands the list through UIA and **clicks** the
 option with the real mouse.
 
-**`comtypes` is optional.** Without it the server starts, registers all fourteen tools, and
-behaves exactly as it did before this layer existed: `find` reports itself unavailable and
-`"auto"` behaves as `True`. Same discipline as `overlay.py` — a perception aid must never
-be able to fail the action it was describing.
+**`comtypes` is a hard dependency in `pyproject.toml`, and optional in the code.** It ships
+by default because `find` is the reason to prefer this server over one that reads pixels,
+and an install that silently omitted it handed the user the degraded path. The fallback is
+unchanged and must stay: without comtypes the server starts, registers all fourteen tools,
+`find` reports itself unavailable, and `"auto"` behaves as `True`. Same discipline as
+`overlay.py` — a perception aid must never be able to fail the action it was describing.
 
 **Coordinate space is scaled, and converted in exactly one place.** Screenshots are
 downscaled (`GHOSTHAND_MAX_EDGE`, default 1280) before being handed to the model, so the
@@ -322,3 +327,11 @@ two questions that actually decide where input lands.
 `docs/superpowers/specs/` is gitignored and holds the two design specs for the cursor
 overlay and the MCP server — the record of *why* things work this way. They carry local
 paths, which is why they are not published.
+
+## Start here after a context clear
+
+`HANDOFF.md` at the repo root is **gitignored and local-only** — it is not in a fresh
+clone, and it carries what this file cannot: the current branch state,
+the bugs found by driving real applications (none of which the test suite catches), what
+each real toolkit actually publishes to UI Automation, whether concurrent agents are
+safe, and the decisions still waiting on the user. Read it before changing anything.
