@@ -19,7 +19,15 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Desktop Environment",
 ]
-dependencies = ["mcp", "mss", "pyautogui", "pillow", "comtypes"]
+#: `mcp` is pinned below 2.0. In mcp 2.x FastMCP was renamed to MCPServer and
+#: `mcp.server.fastmcp` no longer exists, so `from mcp.server.fastmcp import
+#: FastMCP` -- the first import in server.py -- raises ModuleNotFoundError. The
+#: dependency was previously unpinned, which meant a fresh install resolved to
+#: 2.x and produced a server that could not import at all: the client launches
+#: it, the import fails, and it connects exposing zero tools. Nobody with an
+#: older environment would ever see it. Lift the pin only together with the
+#: migration to MCPServer.
+dependencies = ["mcp<2", "mss", "pyautogui", "pillow", "comtypes"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

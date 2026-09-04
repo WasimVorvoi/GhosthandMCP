@@ -55,6 +55,14 @@ claude mcp remove ghosthand
 claude mcp add ghosthand -- ghosthand
 ```
 
+**`mcp` is pinned below 2.0, and the pin is load-bearing.** mcp 2.x renames FastMCP to
+MCPServer and removes `mcp.server.fastmcp`, so `server.py`'s first import raises
+`ModuleNotFoundError` and the server connects exposing **zero tools** — the same symptom
+as a missing editable install, from a different cause. It went unnoticed because a
+development environment installed before mcp 2.0 keeps working forever; only a *fresh*
+resolve reaches it. That is what the CI import check exists to catch. Do not lift the pin
+without doing the MCPServer migration in the same change.
+
 No linter or formatter is configured.
 
 ## Architecture
