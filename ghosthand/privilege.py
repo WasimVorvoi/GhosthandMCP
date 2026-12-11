@@ -32,7 +32,7 @@ can fail a tool call is worse than no diagnostic.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
+import sys
 
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25  # TokenIntegrityLevel
@@ -53,39 +53,47 @@ _NAMES = {
     INTEGRITY_SYSTEM: "system",
 }
 
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+#: Off Windows there is no UIPI and no integrity level to compare, so every
+#: lookup answers None -- which explain_block already reads as "let the action
+#: try". Nothing below the guard is touched on macOS or Linux.
+_WINDOWS = sys.platform == "win32"
 
-# Handles are 64-bit. Without argtypes ctypes truncates them to 32 bits and the
-# call fails in a way that looks like the window simply does not exist.
-_user32.WindowFromPoint.argtypes = [wintypes.POINT]
-_user32.WindowFromPoint.restype = wintypes.HWND
-_user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-_user32.GetAncestor.restype = wintypes.HWND
-_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
-                                             ctypes.POINTER(wintypes.DWORD)]
-_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+if _WINDOWS:
+    from ctypes import wintypes
 
-_kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-_kernel32.OpenProcess.restype = wintypes.HANDLE
-_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-_kernel32.CloseHandle.restype = wintypes.BOOL
-_kernel32.GetCurrentProcess.argtypes = []
-_kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 
-_advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
-                                       ctypes.POINTER(wintypes.HANDLE)]
-_advapi32.OpenProcessToken.restype = wintypes.BOOL
-_advapi32.GetTokenInformation.argtypes = [
-    wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
-    wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
-]
-_advapi32.GetTokenInformation.restype = wintypes.BOOL
-_advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
-_advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
-_advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
-_advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+    # Handles are 64-bit. Without argtypes ctypes truncates them to 32 bits and the
+    # call fails in a way that looks like the window simply does not exist.
+    _user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    _user32.WindowFromPoint.restype = wintypes.HWND
+    _user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    _user32.GetAncestor.restype = wintypes.HWND
+    _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                 ctypes.POINTER(wintypes.DWORD)]
+    _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+    _kernel32.GetCurrentProcess.argtypes = []
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+    _advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.HANDLE)]
+    _advapi32.OpenProcessToken.restype = wintypes.BOOL
+    _advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _advapi32.GetTokenInformation.restype = wintypes.BOOL
+    _advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    _advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    _advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    _advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
 
 GA_ROOT = 2
 
@@ -122,6 +130,8 @@ def _token_integrity(process_handle) -> int | None:
 
 def current_integrity() -> int | None:
     """This process's integrity RID."""
+    if not _WINDOWS:
+        return None
     try:
         return _token_integrity(_kernel32.GetCurrentProcess())
     except Exception:
@@ -144,6 +154,8 @@ def integrity_at(x: int, y: int) -> int | None:
 
     Coordinates are real screen pixels, not model coordinates.
     """
+    if not _WINDOWS:
+        return None
     try:
         point = wintypes.POINT(int(x), int(y))
         hwnd = _user32.WindowFromPoint(point)

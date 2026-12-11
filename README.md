@@ -1,6 +1,7 @@
 # GhosthandMCP
 
 An MCP server that lets Claude drive your Windows mouse, keyboard, and screen.
+macOS and Linux support is experimental and untested — see [Platforms](#platforms).
 
 Claude Desktop and Claude Code run the model under **your existing Claude
 subscription** and call this server's tools locally. This process never calls
@@ -14,7 +15,8 @@ Claude cannot see that marker — it is excluded from the screenshots.
 
 ## Requirements
 
-- Windows 10 (2004 or later) or Windows 11
+- Windows 10 (2004 or later) or Windows 11 — or, experimentally, macOS or Linux
+  (see [Platforms](#platforms))
 - Python 3.10 or later
 - Claude Desktop or Claude Code, signed in
 
@@ -35,6 +37,41 @@ registers every tool; `find` reports itself unavailable and everything falls
 back to screenshots.
 
 To work on the source instead, see [Development](#development).
+
+## Platforms
+
+**Windows is the platform this was built and tested on.** Everything in this
+README describes Windows.
+
+**macOS and Linux are experimental and untested.** The server installs, starts
+and registers every tool there, and its test suite passes on Linux, but nobody
+has yet driven a real Mac or Linux desktop with it. Expect rough edges, and
+please open an issue with what you find.
+
+What works on all three: `get_screen_info`, `screenshot`, `click`, `move_mouse`, `drag`,
+`scroll`, `press_key`, `type_text`, `run_sequence`, `wait` and `finish`.
+
+What is Windows-only for now, and what happens instead:
+
+| Feature | Elsewhere |
+|---|---|
+| `find`, `read`, `set_value` (UI Automation) | Report themselves unavailable; Claude works from screenshots, which still work everywhere. |
+| On-screen marker and status badge | Off. Clicks still happen; you just do not see a marker. |
+| Elevated-window detection | Not needed — there is no UIPI. |
+
+**macOS:** grant your MCP client (Claude, or the terminal running Claude Code)
+**Accessibility** and **Screen Recording** in System Settings → Privacy &
+Security. Without Accessibility, clicks and keystrokes are silently discarded;
+without Screen Recording, screenshots show only the wallpaper.
+`get_screen_info` tells Claude which of the two is missing. Shortcuts use
+`cmd`, and `type_text` pastes with Cmd+V.
+
+**Linux:** an **X11** session is needed. Wayland refuses synthetic input and
+screen capture to ordinary programs, so under Wayland clicks may do nothing
+and screenshots may be blank; `get_screen_info` warns when it detects one.
+Install `xclip` or `xsel` (or `wl-clipboard`) so `type_text` can paste; without
+one it falls back to typing character by character. If the server fails to
+start with an Xauthority error, `touch ~/.Xauthority` fixes it.
 
 ## Connect it
 
@@ -234,6 +271,7 @@ control that stops software approving its own elevation.
 ## Known limitations
 
 - **Primary monitor only.**
+- **macOS and Linux are experimental and untested** — see [Platforms](#platforms).
 - **`find` only sees what an application publishes.** Games, drawing canvases and some
   older toolkits implement no accessibility at all and are invisible to it; screenshots
   still work everywhere.
@@ -264,8 +302,9 @@ connects while exposing **zero tools** — which looks like a broken server
 rather than a missing install. Edits to the source then take effect straight
 away; it is not a copy.
 
-None of the tests require a display; the on-screen marker and the live MCP
-handshake are verified manually.
+None of the tests require an interactive desktop; the on-screen marker and
+the live MCP handshake are verified manually. On Linux, importing pyautogui
+needs an X server, so CI runs the suite under `xvfb-run`.
 
 ## Licence
 

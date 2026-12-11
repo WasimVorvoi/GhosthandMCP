@@ -7,6 +7,7 @@ converted through Screen.to_screen before it touches pyautogui.
 from __future__ import annotations
 
 import contextlib
+import sys
 import time
 
 from ghosthand import clipboard, privilege
@@ -123,9 +124,42 @@ KEY_MAP = {
 }
 
 
-def parse_key_combo(combo: str) -> list[str]:
+#: The desktop the keys are pressed on. Read at call time rather than baked
+#: into KEY_MAP, so tests can describe any platform from any platform.
+PLATFORM = sys.platform
+
+#: macOS names the same physical keys differently. "cmd" there is Command, the
+#: key every shortcut uses, not the Windows key; and Alt is Option. Experimental:
+#: these are pyautogui's documented macOS key names, not verified on a real Mac.
+MAC_KEY_OVERRIDES = {
+    "super": "command",
+    "cmd": "command",
+    "command": "command",
+    "meta": "command",
+    "windows": "command",
+    "win": "command",
+    "alt": "option",
+    "option": "option",
+}
+
+
+def key_map(platform: str | None = None) -> dict[str, str]:
+    platform = PLATFORM if platform is None else platform
+    if platform == "darwin":
+        return {**KEY_MAP, **MAC_KEY_OVERRIDES}
+    return KEY_MAP
+
+
+def parse_key_combo(combo: str, platform: str | None = None) -> list[str]:
+    mapping = key_map(platform)
     parts = [p.strip().lower() for p in (combo or "").split("+") if p.strip()]
-    return [KEY_MAP.get(p, p) for p in parts]
+    return [mapping.get(p, p) for p in parts]
+
+
+def paste_keys(platform: str | None = None) -> tuple[str, str]:
+    """The paste shortcut: Ctrl+V, or Cmd+V on macOS."""
+    platform = PLATFORM if platform is None else platform
+    return ("command", "v") if platform == "darwin" else ("ctrl", "v")
 
 
 def describe(tool_input: dict) -> str:
@@ -227,7 +261,7 @@ class Executor:
         previous = clipboard.get_text()
         if clipboard.set_text(text):
             try:
-                self.backend.hotkey("ctrl", "v")
+                self.backend.hotkey(*paste_keys())
                 time.sleep(PASTE_SETTLE_SECONDS)
             finally:
                 if previous is not None:

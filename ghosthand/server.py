@@ -1,4 +1,4 @@
-"""Ghosthand: an MCP server for controlling a Windows desktop.
+"""Ghosthand: an MCP server for controlling a desktop (Windows; macOS and Linux experimental).
 
 This process never calls a model. Claude Desktop or Claude Code runs the
 inference under the user's own subscription and calls these tools locally, so
@@ -21,10 +21,12 @@ import os
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from ghosthand import actions, elements, overlay, privilege, screen, uia
+import sys
+
+from ghosthand import actions, elements, overlay, privilege, screen, system, uia
 
 MAX_EDGE_DEFAULT = 1280
-SERVER_INSTRUCTIONS = """\
+WINDOWS_INSTRUCTIONS = """\
 These tools drive a real Windows desktop: a real mouse, a real keyboard, and \
 real screenshots of whatever the user currently has open. Everything you do \
 happens on their machine while they are watching.
@@ -84,6 +86,68 @@ one who knows when that stops being true - this server cannot tell your \
 thinking apart from your having stopped. Leaving it uncalled strands a badge \
 on their desktop long after the work ended.
 """
+
+
+
+def build_instructions(platform: str) -> str:
+    """SERVER_INSTRUCTIONS for one platform.
+
+    Windows gets WINDOWS_INSTRUCTIONS exactly. Elsewhere (experimental) whole
+    paragraphs are swapped by their opening words, because the Windows text
+    promises things that do not exist there: find, the capture-hidden marker,
+    the badge and the Start button. Instructions that promise a tool the model
+    cannot use send it straight into errors.
+    """
+    if platform == "win32":
+        return WINDOWS_INSTRUCTIONS
+    name = system.name(platform)
+    if platform == "darwin":
+        launch = ("open applications from the Dock or Finder instead of "
+                  "pressing cmd+space")
+        keys = (" On macOS, shortcuts use cmd rather than ctrl: 'cmd+s', not "
+                "'ctrl+s'.")
+    else:
+        launch = ("open applications from the launcher or menu instead of "
+                  "pressing the Super key")
+        keys = ""
+    swaps = {
+        "These tools drive a real Windows desktop": (
+            f"These tools drive a real {name} desktop: a real mouse, a real "
+            f"keyboard, and real screenshots of whatever the user currently "
+            f"has open. Everything you do happens on their machine while they "
+            f"are watching. {system.EXPERIMENTAL_NOTE}"),
+        "Look with find before you look with screenshot": (
+            f"find, read and set_value are not available on {name} yet: they "
+            f"use Windows UI Automation. Look with screenshot and click by the "
+            f"coordinates you read off the image."),
+        "Not every window can be read this way": None,
+        "Actions check their own work": (
+            "Every action returns the screen it produced. Do NOT call "
+            "screenshot after an action - you already have the picture. Pass "
+            "capture=false when you genuinely do not need to look."),
+        "Work the interface the way a person would": (
+            f"Work the interface the way a person would: click the visible "
+            f"control rather than pressing its keyboard shortcut. Open a menu "
+            f"and click the item instead of using the accelerator; {launch}; "
+            f"click into a field before typing. The user is watching their "
+            f"real screen, and a run driven by shortcuts shows them nothing "
+            f"they can follow.{keys}"),
+        "Call finish when the user's task is done": (
+            "Call finish when the user's task is done."),
+    }
+    out = []
+    for paragraph in WINDOWS_INSTRUCTIONS.split("\n\n"):
+        for opening, replacement in swaps.items():
+            if paragraph.startswith(opening):
+                if replacement is not None:
+                    out.append(replacement)
+                break
+        else:
+            out.append(paragraph)
+    return "\n\n".join(out)
+
+
+SERVER_INSTRUCTIONS = build_instructions(sys.platform)
 
 mcp = FastMCP("ghosthand", instructions=SERVER_INSTRUCTIONS)
 
@@ -443,7 +507,7 @@ def get_screen_info() -> str:
     space, with the origin at the top-left.
     """
     note = (
-        "" if privilege.is_elevated() else
+        "" if not system.IS_WINDOWS or privilege.is_elevated() else
         " This server is NOT running elevated, so Windows will silently discard "
         "clicks and keystrokes aimed at any window owned by an elevated program "
         "- Task Manager, regedit, Device Manager and most installers. Those "
@@ -451,7 +515,9 @@ def get_screen_info() -> str:
         "the user restarts Claude Desktop or Claude Code as Administrator; this "
         "server cannot elevate itself."
     )
-    if not _uia_enabled():
+    if not system.IS_WINDOWS:
+        perception = f" {uia.UNAVAILABLE_OFF_WINDOWS}"
+    elif not _uia_enabled():
         perception = (" Element lookup is switched off (GHOSTHAND_UIA), so "
                       "find is unavailable and screenshot is the only way to "
                       "look.")
@@ -481,7 +547,7 @@ def get_screen_info() -> str:
         f"Use coordinates in that range, origin top-left. "
         f"(The physical display is {_screen.native_width} x "
         f"{_screen.native_height}; this server converts for you.)"
-        f"{note}{perception}{measured}"
+        f"{note}{perception}{measured}{system.current_limits()}"
     )
 
 

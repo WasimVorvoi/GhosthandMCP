@@ -25,6 +25,13 @@ class FakeScreen(screen.Screen):
         )
 
 
+@pytest.fixture(autouse=True)
+def windows_key_names(monkeypatch):
+    """These tests describe the Windows key names, whatever OS runs them.
+    macOS's names are tested below with the platform passed explicitly."""
+    monkeypatch.setattr(actions, "PLATFORM", "win32")
+
+
 @pytest.fixture
 def executor():
     return actions.Executor(FakeScreen(), backend=FakeBackend())
@@ -430,3 +437,38 @@ def test_unsupported_action_still_raises():
     executor = actions.Executor(FakeScreen(), backend=FakeBackend())
     with pytest.raises(ValueError):
         executor.run({"action": "teleport"})
+
+
+# ------------------------------------------------- other platforms (experimental)
+
+
+def test_macos_cmd_is_command_not_the_windows_key():
+    assert actions.parse_key_combo("cmd+a", platform="darwin") == ["command", "a"]
+    assert actions.parse_key_combo("super", platform="darwin") == ["command"]
+    assert actions.parse_key_combo("win+e", platform="darwin") == ["command", "e"]
+
+
+def test_macos_alt_is_option():
+    assert actions.parse_key_combo("alt+tab", platform="darwin") == ["option", "tab"]
+
+
+def test_macos_leaves_ctrl_and_plain_keys_alone():
+    assert actions.parse_key_combo("ctrl+Return", platform="darwin") == ["ctrl", "enter"]
+
+
+def test_linux_uses_the_windows_names():
+    assert actions.parse_key_combo("cmd+a", platform="linux") == ["win", "a"]
+    assert actions.parse_key_combo("option", platform="linux") == ["alt"]
+
+
+def test_paste_keys_per_platform():
+    assert actions.paste_keys("win32") == ("ctrl", "v")
+    assert actions.paste_keys("linux") == ("ctrl", "v")
+    assert actions.paste_keys("darwin") == ("command", "v")
+
+
+def test_macos_pastes_with_cmd_v(executor, clip, monkeypatch):
+    monkeypatch.setattr(actions, "PLATFORM", "darwin")
+    executor.run({"action": "type", "text": "x"})
+    hotkey = [c for c in executor.backend.calls if c[0] == "hotkey"][0]
+    assert list(hotkey[1]) == ["command", "v"]

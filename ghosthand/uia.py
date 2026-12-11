@@ -32,8 +32,8 @@ trouble through its return value and the server falls back to a screenshot.
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes
 import queue
+import sys
 import threading
 import time
 
@@ -65,18 +65,26 @@ REQUEST_TIMEOUT = 6.0
 START_TIMEOUT = 25.0
 
 
-_user32 = ctypes.windll.user32
-_user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
-_user32.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
-_user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
-_user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.c_wchar_p,
-                                   ctypes.c_int]
-_user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND,
-                                  ctypes.POINTER(ctypes.wintypes.RECT)]
+#: UI Automation is a Windows API. On macOS and Linux this module still
+#: imports, so the server can start, but none of the Win32 setup below runs
+#: and UiaService reports itself unavailable with a reason the model can act on.
+_WINDOWS = sys.platform == "win32"
 
-_WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND,
-                                  ctypes.wintypes.LPARAM)
-_user32.EnumWindows.argtypes = [_WNDENUMPROC, ctypes.wintypes.LPARAM]
+if _WINDOWS:
+    import ctypes.wintypes
+
+    _user32 = ctypes.windll.user32
+    _user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+    _user32.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
+    _user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
+    _user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.c_wchar_p,
+                                       ctypes.c_int]
+    _user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND,
+                                      ctypes.POINTER(ctypes.wintypes.RECT)]
+
+    _WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND,
+                                      ctypes.wintypes.LPARAM)
+    _user32.EnumWindows.argtypes = [_WNDENUMPROC, ctypes.wintypes.LPARAM]
 
 #: A UWP application that is not running still owns a top-level window; Windows
 #: hides it by "cloaking" rather than by making it invisible, so IsWindowVisible
@@ -95,6 +103,8 @@ def _window_title(hwnd) -> str:
 
 def foreground_window() -> tuple[int, str]:
     """(hwnd, title) of the window with focus. Needs no COM, so no round trip."""
+    if not _WINDOWS:
+        return 0, ""
     try:
         hwnd = _user32.GetForegroundWindow()
         if not hwnd:
@@ -128,6 +138,8 @@ def top_level_windows() -> list[tuple[int, str]]:
     EnumWindows answers the same question locally, in about a millisecond.
     """
     found: list[tuple[int, str]] = []
+    if not _WINDOWS:
+        return found
 
     def visit(hwnd, _lparam):
         try:
@@ -179,6 +191,15 @@ class _Request:
         self.reply: queue.Queue = queue.Queue(maxsize=1)
 
 
+#: What find, read and set_value say on macOS and Linux. Apple's Accessibility
+#: API and Linux's AT-SPI could answer the same questions; neither is wired up.
+UNAVAILABLE_OFF_WINDOWS = (
+    "find, read and set_value use Windows UI Automation, which is not "
+    "available on this platform yet. Use screenshot to see the screen and "
+    "click by coordinates."
+)
+
+
 class UiaService:
     """Owns the UI Automation client on a thread, and answers questions on it."""
 
@@ -201,6 +222,11 @@ class UiaService:
 
     def start(self) -> None:
         if self._thread is not None:
+            return
+        if not _WINDOWS:
+            self._available = False
+            self._why_unavailable = UNAVAILABLE_OFF_WINDOWS
+            self._ready.set()
             return
         self._thread = threading.Thread(
             target=self._run, name="ghosthand-uia", daemon=True)

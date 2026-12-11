@@ -859,7 +859,8 @@ def test_a_sequence_with_a_bad_handle_stops_before_acting(uia_rig):
 
 
 def test_instructions_send_the_model_to_find_before_screenshot():
-    """SERVER_INSTRUCTIONS is a product surface; this is the behaviour change."""
-    text = server.SERVER_INSTRUCTIONS.lower()
+    """SERVER_INSTRUCTIONS is a product surface; this is the behaviour change.
+    find is Windows-only, so this is a statement about the Windows text."""
+    text = server.WINDOWS_INSTRUCTIONS.lower()
     assert "find" in text
     assert "look with find before you look with screenshot" in text

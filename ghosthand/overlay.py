@@ -22,8 +22,13 @@ import io
 import math
 import queue
 import threading
+import sys
 import time
-import tkinter as tk
+
+try:
+    import tkinter as tk
+except ImportError:  # e.g. Linux without python3-tk; the marker needs Windows anyway
+    tk = None  # type: ignore[assignment]
 
 ACCENT_RGB = (217, 119, 87)  # #D97757
 ACCENT_HEX = "#D97757"
@@ -619,6 +624,12 @@ class StatusBadge:
             pass
 
 
+#: Why there is no marker or badge on macOS and Linux.
+MARKER_UNAVAILABLE_OFF_WINDOWS = (
+    "the on-screen marker and status badge are Windows-only for now"
+)
+
+
 class CursorOverlayService:
     """Owns the marker on a dedicated Tk thread, with a thread-safe interface.
 
@@ -660,7 +671,18 @@ class CursorOverlayService:
 
     def start(self, verify_with=None, timeout: float = 15.0) -> bool:
         """Bring the marker up. `verify_with` is a Screen used to prove that
-        capture exclusion actually works; without proof the marker stays off."""
+        capture exclusion actually works; without proof the marker stays off.
+
+        Off Windows the marker never starts. Hiding a window from screen capture
+        is a Win32 call here, so on macOS and Linux it could never be proven
+        invisible -- and macOS would abort the process outright, because AppKit
+        only allows windows on the main thread and Tk runs on a worker here.
+        """
+        if sys.platform != "win32" or tk is None:
+            self._usable = False
+            self._reason = MARKER_UNAVAILABLE_OFF_WINDOWS
+            self._ready.set()
+            return False
         self._thread = threading.Thread(target=self._run, args=(verify_with,),
                                         daemon=True)
         self._thread.start()

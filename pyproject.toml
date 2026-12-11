@@ -4,18 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghosthand"
-version = "0.2.0"
-description = "An MCP server for controlling a Windows desktop - screenshot, mouse and keyboard."
+version = "0.3.0"
+description = "An MCP server for controlling a desktop - screenshot, mouse and keyboard. Windows; macOS and Linux experimental."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "Wasim Vorvoi" }]
-keywords = ["mcp", "automation", "windows", "desktop", "computer-use"]
+keywords = ["mcp", "automation", "windows", "macos", "linux", "desktop", "computer-use", "claude"]
 classifiers = [
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Desktop Environment",
 ]
@@ -27,7 +29,9 @@ classifiers = [
 #: it, the import fails, and it connects exposing zero tools. Nobody with an
 #: older environment would ever see it. Lift the pin only together with the
 #: migration to MCPServer.
-dependencies = ["mcp<2", "mss", "pyautogui", "pillow", "comtypes"]
+#: comtypes is Windows-only: UI Automation is a Windows API, and comtypes
+#: itself fails to import anywhere else.
+dependencies = ["mcp<2", "mss", "pyautogui", "pillow", "comtypes; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
@@ -38,7 +42,7 @@ dev = ["pytest"]
 #: the degraded path. The graceful fallback is unchanged and still in the code:
 #: without comtypes the server starts, registers every tool, and reports `find`
 #: as unavailable rather than failing.
-uia = ["comtypes"]
+uia = ["comtypes; sys_platform == 'win32'"]
 
 [project.urls]
 Homepage = "https://github.com/WasimVorvoi/GhosthandMCP"

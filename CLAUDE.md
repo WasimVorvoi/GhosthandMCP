@@ -36,7 +36,7 @@ computer control and nothing else.
 ```powershell
 python -m pip install -e .        # required — see below
 python -m pip install -e ".[uia]" # adds comtypes, which `find` needs
-python -m pytest -v               # full suite (245 tests, no display needed)
+python -m pytest -v               # full suite (277 on Windows, no display needed)
 python -m pytest tests/test_screen.py -v
 python -m pytest tests/test_screen.py::test_annotate_passes_through_when_no_point -v
 python -m pytest -k clipboard -v
@@ -282,6 +282,28 @@ closest thing MCP has to a system prompt, and it deliberately pushes Claude towa
 clicking visible controls instead of pressing keyboard shortcuts — a run driven by
 accelerators shows the user nothing, which defeats the on-screen marker. Editing that
 string changes behaviour as much as editing code does.
+
+## macOS and Linux (experimental, untested on real desktops)
+
+Windows is the product; the other two are a best-effort port, and every user-facing
+surface says so (`system.EXPERIMENTAL_NOTE`, README "Platforms"). The rules:
+
+- **Every Windows-only module must still import elsewhere.** `clipboard`, `privilege`
+  and `uia` put their ctypes/WinDLL setup under `if sys.platform == "win32"` (or a
+  module `_WINDOWS` flag), and their public functions answer None/False/empty off
+  Windows. `overlay` tolerates a missing tkinter and `CursorOverlayService.start`
+  refuses off Windows — on macOS a Tk window on a worker thread aborts the process.
+- **Windows behaviour must stay byte-identical.** `build_instructions("win32")` returns
+  `WINDOWS_INSTRUCTIONS` unchanged; macOS/Linux text is derived by swapping whole
+  paragraphs, so a test asserts the Windows-only promises (find, badge, Start button)
+  are absent there.
+- **Platform decisions are pure functions taking the platform as an argument**
+  (`system.explain_limits`, `clipboard.posix_commands`, `actions.key_map`,
+  `actions.paste_keys`), so they are tested on any OS. `tests/test_platform.py`.
+- macOS: `cmd` maps to pyautogui's `command`, `alt` to `option`, paste is Cmd+V.
+  Accessibility and Screen Recording grants are reported by `get_screen_info`.
+- Linux: pyautogui connects to X at import, so CI uses `xvfb-run`; a missing
+  `~/.Xauthority` makes python-xlib raise (WSLg hits this). Wayland is warned about.
 
 ## Windows / ctypes rules
 

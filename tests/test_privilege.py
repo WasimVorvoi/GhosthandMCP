@@ -1,5 +1,9 @@
 """The UIPI decision, tested without needing a window at a given privilege."""
 
+import sys
+
+import pytest
+
 from ghosthand import privilege
 
 
@@ -39,6 +43,7 @@ def test_describe_integrity_names_the_common_levels():
     assert privilege.describe_integrity(None) == "unknown"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="integrity levels are Windows-only")
 def test_current_integrity_is_readable_on_this_machine():
     """The ctypes plumbing either works or silently returns None; this is the
     only place that distinction is visible without a display."""
