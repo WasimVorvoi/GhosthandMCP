@@ -57,6 +57,7 @@ What is Windows-only for now, and what happens instead:
 |---|---|
 | `find`, `read`, `set_value` (UI Automation) | Report themselves unavailable; Claude works from screenshots, which still work everywhere. |
 | On-screen marker and status badge | Off. Clicks still happen; you just do not see a marker. |
+| Bringing your Claude window back on `finish` | Off; focus stays where the task left it. |
 | Elevated-window detection | Not needed — there is no UIPI. |
 
 **macOS:** grant your MCP client (Claude, or the terminal running Claude Code)
@@ -204,6 +205,13 @@ that happened a minute ago.
 
 Claude cannot see either of them — both are excluded from screenshots.
 
+When Claude calls `finish`, Ghosthand also **brings your Claude window back to
+the front** — the terminal running Claude Code, or Claude Desktop — so you land
+on Claude's answer instead of the app it was driving. It finds that window from
+its own process tree rather than guessing, and if it cannot find it, it leaves
+focus where it is. Windows Terminal brings back the window, not a particular
+tab. Set `GHOSTHAND_RETURN=0` to turn this off.
+
 ## Stopping it
 
 **Your client is the safety gate.** It asks before each tool call, and denying
@@ -231,6 +239,7 @@ Environment variables, set in your client's MCP config:
 | `GHOSTHAND_MAX_EDGE` | `1280` | Long edge of screenshots sent to Claude. Lower is faster and lighter on context; higher reads small text better. Capped at 2576. |
 | `GHOSTHAND_CURSOR` | `1` | Set `0` to turn off the on-screen marker. |
 | `GHOSTHAND_UIA` | `1` | Set `0` to turn off element lookup, so `find` is unavailable and everything uses screenshots. |
+| `GHOSTHAND_RETURN` | `1` | Set `0` to stay put when Claude calls `finish`, instead of bringing your Claude window back to the front. |
 
 Example:
 

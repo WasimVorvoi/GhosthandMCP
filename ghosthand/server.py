@@ -23,7 +23,7 @@ from mcp.server.fastmcp import FastMCP, Image
 
 import sys
 
-from ghosthand import actions, elements, overlay, privilege, screen, system, uia
+from ghosthand import actions, elements, home, overlay, privilege, screen, system, uia
 
 MAX_EDGE_DEFAULT = 1280
 WINDOWS_INSTRUCTIONS = """\
@@ -84,7 +84,9 @@ Call finish when the user's task is done. A badge stays on their screen for \
 the whole run so they can see Ghosthand is still working, and you are the only \
 one who knows when that stops being true - this server cannot tell your \
 thinking apart from your having stopped. Leaving it uncalled strands a badge \
-on their desktop long after the work ended.
+on their desktop long after the work ended. finish also brings the user's \
+Claude window back to the front, so call it last: anything typed after it \
+would land in their Claude window.
 """
 
 
@@ -193,6 +195,26 @@ def _uia_enabled() -> bool:
     return os.environ.get("GHOSTHAND_UIA", "1").strip().lower() not in (
         "0", "false", "no", "off"
     )
+
+
+def _return_enabled() -> bool:
+    return os.environ.get("GHOSTHAND_RETURN", "1").strip().lower() not in (
+        "0", "false", "no", "off"
+    )
+
+
+#: The window that had focus when the current run began, before Ghosthand
+#: touched anything: almost always the one the user typed their request into.
+#: It only breaks ties -- home.find_home decides -- for a client that owns
+#: several windows. Cleared by finish, so each run records its own.
+_run_start_focus: int | None = None
+
+
+def _note_run_start() -> None:
+    """Remember the focused window, once per run. Never raises."""
+    global _run_start_focus
+    if _run_start_focus is None and system.IS_WINDOWS:
+        _run_start_focus = home.foreground()
 
 
 def _start_marker() -> None:
@@ -506,6 +528,7 @@ def get_screen_info() -> str:
     physical display. Every coordinate you pass to any tool must be in this
     space, with the origin at the top-left.
     """
+    _note_run_start()
     note = (
         "" if not system.IS_WINDOWS or privilege.is_elevated() else
         " This server is NOT running elevated, so Windows will silently discard "
@@ -566,6 +589,7 @@ def screenshot(region: list[int] | None = None, force: bool = False):
     An unchanged screen is reported rather than sent again. Pass force to get
     the image regardless.
     """
+    _note_run_start()
     box, error = _parse_region(region)
     if error:
         return error
@@ -746,6 +770,7 @@ def _status(label: str):
     "thinking" in a finally is what makes the badge fall silent on its own when
     a run really does end, including the paths where an action raises.
     """
+    _note_run_start()
     _marker.working(label)
     try:
         yield
@@ -1016,12 +1041,21 @@ def finish() -> str:
     looks exactly like the pause after your last one - so you are the only
     thing that knows. Calling this clears the badge and the marker at once.
 
-    Call it once, at the end. If you act again afterwards the badge simply
-    comes back, so calling it early costs nothing and forgetting it leaves the
-    user watching a badge for a task that finished minutes ago.
+    It also brings the user's Claude window back to the front, so they land
+    on your answer instead of the app you were driving. That makes it the last
+    call of a task, not a pause: anything typed after it goes to their Claude
+    window. If you must act again, click into the target first.
     """
+    global _run_start_focus
     _marker.idle()
-    return "Cleared the on-screen badge and marker."
+    hint, _run_start_focus = _run_start_focus, None
+    text = "Cleared the on-screen badge and marker."
+    if system.IS_WINDOWS and _return_enabled():
+        if home.return_home(hint):
+            text += " Brought the user's Claude window back to the front."
+        else:
+            text += " Could not find the user's Claude window to bring back."
+    return text
 
 
 @mcp.tool()

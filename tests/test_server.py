@@ -51,8 +51,36 @@ class SilentMarker:
         pass
 
 
+class FakeHome:
+    """Stands in for home.py: records instead of moving the user's focus."""
+
+    def __init__(self):
+        self.calls = []
+        self.result = True
+        self.focused = 1001
+
+    def return_home(self, hint=None):
+        self.calls.append(hint)
+        return self.result
+
+    def foreground(self):
+        return self.focused
+
+
 @pytest.fixture
-def rig(monkeypatch):
+def fake_home(monkeypatch):
+    """Every server test gets this through rig: a test suite that pulled the
+    user's terminal to the front whenever it called finish would be its own
+    small bug, and no test may require a desktop."""
+    fake = FakeHome()
+    monkeypatch.setattr(server.home, "return_home", fake.return_home)
+    monkeypatch.setattr(server.home, "foreground", fake.foreground)
+    monkeypatch.setattr(server, "_run_start_focus", None)
+    return fake
+
+
+@pytest.fixture
+def rig(monkeypatch, fake_home):
     executor = RecordingExecutor()
     marker = SilentMarker()
     monkeypatch.setattr(server, "_executor", executor)
@@ -618,6 +646,57 @@ def test_acting_after_finishing_brings_the_badge_back(rig):
     marker.states.clear()
     _fn(server.click)(5, 5, capture=False)
     assert marker.states[0][0] == "acting"
+
+
+def test_finish_brings_the_claude_window_back(rig, fake_home, monkeypatch):
+    monkeypatch.setattr(server.system, "IS_WINDOWS", True)
+    _fn(server.click)(5, 5, capture=False)
+    text = _fn(server.finish)()
+    assert fake_home.calls == [1001]
+    assert "claude window back" in text.lower()
+
+
+def test_finish_says_when_it_cannot_find_the_window(rig, fake_home, monkeypatch):
+    monkeypatch.setattr(server.system, "IS_WINDOWS", True)
+    fake_home.result = False
+    assert "could not find" in _fn(server.finish)().lower()
+
+
+def test_finish_stays_put_when_switched_off(rig, fake_home, monkeypatch):
+    monkeypatch.setattr(server.system, "IS_WINDOWS", True)
+    monkeypatch.setenv("GHOSTHAND_RETURN", "0")
+    text = _fn(server.finish)()
+    assert fake_home.calls == []
+    assert "claude window" not in text.lower()
+
+
+def test_finish_does_not_try_off_windows(rig, fake_home, monkeypatch):
+    monkeypatch.setattr(server.system, "IS_WINDOWS", False)
+    text = _fn(server.finish)()
+    assert fake_home.calls == []
+    assert "claude window" not in text.lower()
+
+
+def test_each_run_remembers_where_it_started(rig, fake_home, monkeypatch):
+    """The tie-break is the window focused before Ghosthand touched anything,
+    so later clicks in the same run must not overwrite it, and the next run
+    must record its own."""
+    monkeypatch.setattr(server.system, "IS_WINDOWS", True)
+    _fn(server.click)(5, 5, capture=False)
+    fake_home.focused = 2002          # Ghosthand's own clicks moved focus
+    _fn(server.click)(6, 6, capture=False)
+    _fn(server.finish)()
+    fake_home.focused = 3003          # the user typed the next request here
+    _fn(server.click)(7, 7, capture=False)
+    _fn(server.finish)()
+    assert fake_home.calls == [1001, 3003]
+
+
+def test_instructions_say_finish_comes_last():
+    """finish moves focus, so a model that calls it mid-task would type into
+    the user's Claude window. The instruction is what prevents that."""
+    text = server.WINDOWS_INSTRUCTIONS.lower()
+    assert "call it last" in text
 
 
 def test_instructions_tell_the_model_to_finish():

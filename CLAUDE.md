@@ -36,7 +36,7 @@ computer control and nothing else.
 ```powershell
 python -m pip install -e .        # required — see below
 python -m pip install -e ".[uia]" # adds comtypes, which `find` needs
-python -m pytest -v               # full suite (277 on Windows, no display needed)
+python -m pytest -v               # full suite (301 on Windows, no display needed)
 python -m pytest tests/test_screen.py -v
 python -m pytest tests/test_screen.py::test_annotate_passes_through_when_no_point -v
 python -m pytest -k clipboard -v
@@ -200,6 +200,23 @@ file; everything else here is inferred from silence.
 
 `server._status()` is a context manager that drops back to `thinking` in a
 `finally`, so the badge never sits claiming to be mid-click after a failure.
+
+**`finish` brings the client's window back (`home.py`), and finding it is the
+hard part.** The server owns no window, and "first ancestor with a window" is
+wrong on stock Windows 11: a console started from Explorer has `explorer.exe`
+as its shell's parent (its windows are the taskbar), the classic console window
+belongs to a `conhost.exe` *child*, and when Windows hands the console to
+Terminal, that `WindowsTerminal.exe` is parented by `svchost` and unrelated to
+us. The exact answer is the console: a throwaway helper process (never this
+one -- console attachment is process-wide, and stdio is the MCP lifeline)
+attaches to each ancestor's console and returns the window that owns it,
+which under Terminal is the Terminal window. Ancestor-owned windows are the
+fallback for Claude Desktop and VS Code. Focus moves via `AttachThreadInput`:
+a plain `SetForegroundWindow` from this background process was refused every
+time, attaching worked every time. The usual Alt-tap trick is deliberately
+absent -- if focus fails to move, both halves land in the driven app and open
+its menu bar. Because focus moves, `finish` must be the last call;
+`SERVER_INSTRUCTIONS` and its docstring say so.
 
 **The Tk interpreter must stay reachable only from the thread that owns it.**
 Three separate things break this, and each aborts the process with
