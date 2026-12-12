@@ -20,6 +20,10 @@ jobs:
       # there is no API token to mint, paste or rotate. Configure it once at
       # https://pypi.org/manage/project/ghosthand/settings/publishing/
       id-token: write
+      # Naming any permission drops every unnamed one to none, and checkout
+      # needs this one to read the code. On a public repo checkout gets by
+      # without it; on a private one it fails with "repository not found".
+      contents: read
 
     steps:
       - uses: actions/checkout@v4
